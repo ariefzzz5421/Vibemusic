@@ -30,7 +30,7 @@ const OVERRIDES = {
 export function parseTrack(t) {
   if (OVERRIDES[t.title] === 'skip') return { title: t.title, artist: '', skip: true };
   if (OVERRIDES[t.title]) return OVERRIDES[t.title];
-  let title = t.title.replace(/\s*\((official[^)]*|live)\)\s*/gi, ' ').replace(/\s+\S*\d\S*(?:\s+\S{1,4})?\s*$/, '').trim();
+  let title = t.title.replace(/\s*\((official[^)]*|live)\)\s*/gi, ' ').replace(/\s+(?=\S*\d)(?=\S*[A-Za-z])\S{6,}(?:\s+\S{1,4})?\s*$/, '').trim();
   const artist = ['Music', 'Orchestra Music', 'Unknown artist'].includes(t.artist) ? '' : t.artist;
   return { title, artist };
 }
