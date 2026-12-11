@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { upload } from '@vercel/blob/client';
 import { AudioLines, Check, ChevronDown, Crown, Disc3, Drum, Flame, FolderPlus, Guitar, Headphones, Heart, Home, ImagePlus, Library, ListMusic, ListOrdered, Lock, LogOut, Mic, Moon, Music2, Palette, Pause, Pencil, Piano, Play, Plus, Radio, Repeat, Repeat1, Search, Shuffle, SkipBack, SkipForward, Sparkles, Star, Sun, Trash2, Upload, Volume2, VolumeX, Waves, X, Zap } from 'lucide-react';
 import VibeLogoMark from './VibeLogoMark';
@@ -13,7 +13,7 @@ const hue = (s: string) => [...s].reduce((a, c) => a + c.charCodeAt(0) * 7, 0) %
 function Cover({ track, size = 48 }: { track: Track; size?: number }) {
   return (
     <div className="cover" style={{ width: size, height: size, background: `linear-gradient(135deg,hsl(${hue(track.title)} 55% 32%),hsl(${(hue(track.title) + 60) % 360} 60% 18%))` }}>
-      {track.artwork_url ? <img src={track.artwork_url} alt="" loading="lazy" onError={(e) => e.currentTarget.remove()} /> : <span>{initials(track.title)}</span>}
+      {track.artwork_url ? <img src={track.artwork_url} alt="" loading="lazy" decoding="async" onError={(e) => e.currentTarget.remove()} /> : <span>{initials(track.title)}</span>}
     </div>
   );
 }
@@ -35,10 +35,68 @@ function PlaylistCover({ playlist, size, radius = 12 }: { playlist?: Playlist; s
   const Icon = (cover?.kind === 'icon' && COVER_ICONS[cover.icon]) || ListMusic;
   return (
     <div className="pl-cover" style={style}>
-      {cover?.kind === 'image' ? <img src={cover.url} alt="" onError={(e) => e.currentTarget.remove()} /> : <Icon size={size ? Math.round(size * 0.42) : 34} />}
+      {cover?.kind === 'image' ? <img src={cover.url} alt="" loading="lazy" decoding="async" onError={(e) => e.currentTarget.remove()} /> : <Icon size={size ? Math.round(size * 0.42) : 34} />}
     </div>
   );
 }
+/* Cover picker: draft is LOCAL state only — taps are instant, network happens
+   once on "Selesai" (or on image upload). Memoized so player timeupdate
+   re-renders of the app never touch this grid. */
+const CoverDialog = memo(function CoverDialog({ playlist, blobReady, onClose, onSave }: {
+  playlist: Playlist; blobReady: boolean;
+  onClose: () => void; onSave: (cover: CoverChoice) => void;
+}) {
+  const initial = playlist.cover?.kind === 'icon' ? playlist.cover : { kind: 'icon' as const, icon: 'music', hue: 90 };
+  const [draft, setDraft] = useState(initial);
+  const [uploading, setUploading] = useState(false);
+  const [err, setErr] = useState('');
+  const fileRef = useRef<HTMLInputElement>(null);
+  const preview: Playlist = { ...playlist, cover: draft };
+  const done = () => {
+    const cur = playlist.cover;
+    if (!(cur?.kind === 'icon' && cur.icon === draft.icon && cur.hue === draft.hue)) onSave(draft);
+    onClose();
+  };
+  return (
+    <div className="overlay" onClick={onClose}>
+      <div className="dialog cover-dialog" onClick={(e) => e.stopPropagation()}>
+        <h2>Cover playlist</h2>
+        <div className="cover-preview"><PlaylistCover playlist={preview} size={96} radius={14} /></div>
+        <small className="sub">Pilih ikon</small>
+        <div className="cover-icons">
+          {Object.entries(COVER_ICONS).map(([name, Icon]) => (
+            <button key={name} type="button" className={draft.icon === name ? 'on' : ''}
+              onClick={() => setDraft((d) => ({ ...d, icon: name }))}><Icon size={20} /></button>
+          ))}
+        </div>
+        <small className="sub">Warna</small>
+        <div className="cover-hues">
+          {COVER_HUES.map((h) => (
+            <button key={h} type="button" aria-label={`Warna ${h}`}
+              style={{ background: `linear-gradient(135deg,hsl(${h} 60% 40%),hsl(${(h + 60) % 360} 65% 20%))` }}
+              className={draft.hue === h ? 'on' : ''}
+              onClick={() => setDraft((d) => ({ ...d, hue: h }))} />
+          ))}
+        </div>
+        {err && <p className="err">{err}</p>}
+        <button className="btn-ghost cover-upload" disabled={uploading || !blobReady} onClick={() => fileRef.current?.click()}>
+          <ImagePlus size={16} /> {uploading ? 'Mengunggah…' : 'Upload gambar sendiri'}
+        </button>
+        <input ref={fileRef} type="file" accept="image/*" hidden onChange={async (e) => {
+          const f = e.target.files?.[0]; if (!f) return;
+          if (f.size > 10 * 1024 * 1024) { setErr('Gambar maks 10 MB.'); return; }
+          setUploading(true); setErr('');
+          try {
+            const blob = await upload(`vibe-music/covers/${f.name}`, f, { access: 'public', handleUploadUrl: '/api/upload' });
+            onSave({ kind: 'image', url: blob.url });
+            onClose();
+          } catch (ex) { setErr((ex as Error).message); } finally { setUploading(false); }
+        }} />
+        <div className="dialog-actions"><button className="btn-primary" onClick={done}>Selesai</button></div>
+      </div>
+    </div>
+  );
+});
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const r = await fetch(path, { ...init, headers: { 'content-type': 'application/json', ...init?.headers } });
   const d = await r.json().catch(() => ({}));
@@ -59,7 +117,7 @@ export default function App() {
   const [notice, setNotice] = useState(''); const [error, setError] = useState(''); const [busy, setBusy] = useState(false);
   const [dialog, setDialog] = useState<null | { kind: 'create' | 'rename' | 'add' | 'cover'; playlist?: Playlist; track?: Track }>(null);
   const [nowOpen, setNowOpen] = useState(false); const [dragY, setDragY] = useState(0);
-  const touchY = useRef<number | null>(null); const coverFileRef = useRef<HTMLInputElement>(null);
+  const touchY = useRef<number | null>(null);
   const [nameInput, setNameInput] = useState('');
   const [files, setFiles] = useState<File[]>([]); const [uploadPct, setUploadPct] = useState<number | null>(null);
   const audio = useRef<HTMLAudioElement>(null); const fileRef = useRef<HTMLInputElement>(null);
@@ -90,6 +148,64 @@ export default function App() {
     await load(); return d;
   };
   const flash = (m: string) => { setNotice(m); setTimeout(() => setNotice(''), 3200); };
+  /* Optimistic cover save: UI updates instantly, one POST, no library reload. */
+  const saveCover = useCallback((id: string, cover: CoverChoice) => {
+    let prev: CoverChoice | null | undefined;
+    setPlaylists((ps) => ps.map((p) => { if (p.id === id) { prev = p.cover; return { ...p, cover }; } return p; }));
+    api('/api/library', { method: 'POST', body: JSON.stringify({ action: 'playlist:cover', id, cover }) })
+      .then(() => flash('Cover playlist diganti.'))
+      .catch((e) => {
+        setPlaylists((ps) => ps.map((p) => p.id === id ? { ...p, cover: prev } : p));
+        setError((e as Error).message);
+      });
+  }, []);
+
+  /* Optimistic playlist ops: UI first, sync in background, rollback on error. */
+  const post = (payload: object) => api<{ playlist?: Playlist }>('/api/library', { method: 'POST', body: JSON.stringify(payload) });
+  const createPlaylist = (name: string) => {
+    const tempId = 'pl_tmp_' + Date.now().toString(36);
+    setPlaylists((ps) => [...ps, { id: tempId, name, created_at: new Date().toISOString(), is_default: 0, track_ids: [] }]);
+    setActiveId(tempId); flash('Playlist dibuat.');
+    post({ action: 'playlist:create', name }).then((d) => {
+      if (d.playlist) {
+        setPlaylists((ps) => ps.map((p) => p.id === tempId ? { ...d.playlist!, cover: p.cover ?? d.playlist!.cover, track_ids: p.track_ids.length ? p.track_ids : d.playlist!.track_ids } : p));
+        setActiveId((a) => a === tempId ? d.playlist!.id : a);
+      }
+    }).catch((e) => {
+      setPlaylists((ps) => ps.filter((p) => p.id !== tempId));
+      setActiveId((a) => a === tempId ? 'default' : a);
+      setError((e as Error).message);
+    });
+  };
+  const renamePlaylist = (id: string, name: string) => {
+    let prev = '';
+    setPlaylists((ps) => ps.map((p) => { if (p.id === id) { prev = p.name; return { ...p, name }; } return p; }));
+    flash('Nama playlist diganti.');
+    post({ action: 'playlist:rename', id, name }).catch((e) => {
+      setPlaylists((ps) => ps.map((p) => p.id === id ? { ...p, name: prev } : p));
+      setError((e as Error).message);
+    });
+  };
+  const deletePlaylist = (p: Playlist) => {
+    let idx = -1;
+    setPlaylists((ps) => { idx = ps.findIndex((x) => x.id === p.id); return ps.filter((x) => x.id !== p.id); });
+    setActiveId((a) => a === p.id ? 'default' : a);
+    flash('Playlist dihapus.');
+    post({ action: 'playlist:delete', id: p.id }).catch((e) => {
+      setPlaylists((ps) => { const next = [...ps]; next.splice(Math.max(0, idx), 0, p); return next; });
+      setError((e as Error).message);
+    });
+  };
+  const toggleTrack = (p: Playlist, trackId: string, has: boolean) => {
+    setPlaylists((ps) => ps.map((x) => x.id === p.id
+      ? { ...x, track_ids: has ? x.track_ids.filter((id) => id !== trackId) : [...x.track_ids, trackId] } : x));
+    flash(has ? `Dihapus dari ${p.name}.` : `Ditambah ke ${p.name}.`);
+    post({ action: has ? 'playlist:remove' : 'playlist:add', id: p.id, trackId }).catch((e) => {
+      setPlaylists((ps) => ps.map((x) => x.id === p.id
+        ? { ...x, track_ids: has ? [...x.track_ids, trackId] : x.track_ids.filter((id) => id !== trackId) } : x));
+      setError((e as Error).message);
+    });
+  };
 
   const active = playlists.find((p) => p.id === activeId) || playlists[0];
   const visible = useMemo(() => {
@@ -234,7 +350,7 @@ export default function App() {
                     <button className="icon-btn" title="Cover" onClick={() => setDialog({ kind: 'cover', playlist: p })}><Palette size={16} /></button>
                     {!p.is_default && <>
                       <button className="icon-btn" title="Ganti nama" onClick={() => { setNameInput(p.name); setDialog({ kind: 'rename', playlist: p }); }}><Pencil size={16} /></button>
-                      <button className="icon-btn danger" title="Hapus playlist" onClick={async () => { if (confirm(`Hapus playlist "${p.name}"?`)) { await act({ action: 'playlist:delete', id: p.id }); flash('Playlist dihapus.'); } }}><Trash2 size={16} /></button>
+                      <button className="icon-btn danger" title="Hapus playlist" onClick={() => { if (confirm(`Hapus playlist "${p.name}"?`)) deletePlaylist(p); }}><Trash2 size={16} /></button>
                     </>}
                   </div>
                 </div>
@@ -305,7 +421,7 @@ export default function App() {
           <input type="range" min={0} max={1} step={0.01} value={volume} onChange={(e) => setVolume(Number(e.target.value))} />
         </div>
         <audio ref={audio} src={current?.audio_url} preload="metadata"
-          onTimeUpdate={(e) => setPosition(e.currentTarget.currentTime)}
+          onTimeUpdate={(e) => { const s = Math.floor(e.currentTarget.currentTime); setPosition((p) => Math.floor(p) === s ? p : e.currentTarget.currentTime); }}
           onLoadedMetadata={(e) => { setDuration(e.currentTarget.duration || 0); e.currentTarget.volume = volume; }}
           onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={onEnded} />
       </footer>
@@ -356,56 +472,21 @@ export default function App() {
       )}
       {notice && <div className="toast"><Check size={16} /> {notice}</div>}
 
-      {dialog && (
+      {dialog?.kind === 'cover' && dialog.playlist && (
+        <CoverDialog playlist={dialog.playlist} blobReady={blobReady}
+          onClose={() => setDialog(null)}
+          onSave={(cover) => saveCover(dialog.playlist!.id, cover)} />
+      )}
+      {dialog && dialog.kind !== 'cover' && (
         <div className="overlay" onClick={() => setDialog(null)}>
           <div className="dialog" onClick={(e) => e.stopPropagation()}>
-            {dialog.kind === 'cover' ? <>
-              <h2>Cover playlist</h2>
-              <div className="cover-preview"><PlaylistCover playlist={dialog.playlist} size={96} radius={14} /></div>
-              <small className="sub">Pilih ikon</small>
-              <div className="cover-icons">
-                {Object.entries(COVER_ICONS).map(([name, Icon]) => (
-                  <button key={name} className={dialog.playlist?.cover?.kind === 'icon' && dialog.playlist.cover.icon === name ? 'on' : ''}
-                    onClick={async () => {
-                      const hueNow = dialog.playlist?.cover?.kind === 'icon' ? dialog.playlist.cover.hue : 90;
-                      await act({ action: 'playlist:cover', id: dialog.playlist!.id, cover: { kind: 'icon', icon: name, hue: hueNow } });
-                      setDialog((d) => d ? { ...d, playlist: { ...d.playlist!, cover: { kind: 'icon', icon: name, hue: hueNow } } } : d);
-                    }}><Icon size={20} /></button>
-                ))}
-              </div>
-              <small className="sub">Warna</small>
-              <div className="cover-hues">
-                {COVER_HUES.map((h) => (
-                  <button key={h} aria-label={`Warna ${h}`} style={{ background: `linear-gradient(135deg,hsl(${h} 60% 40%),hsl(${(h + 60) % 360} 65% 20%))` }}
-                    className={dialog.playlist?.cover?.kind === 'icon' && dialog.playlist.cover.hue === h ? 'on' : ''}
-                    onClick={async () => {
-                      const iconNow = dialog.playlist?.cover?.kind === 'icon' ? dialog.playlist.cover.icon : 'music';
-                      await act({ action: 'playlist:cover', id: dialog.playlist!.id, cover: { kind: 'icon', icon: iconNow, hue: h } });
-                      setDialog((d) => d ? { ...d, playlist: { ...d.playlist!, cover: { kind: 'icon', icon: iconNow, hue: h } } } : d);
-                    }} />
-                ))}
-              </div>
-              <button className="btn-ghost cover-upload" disabled={busy || !blobReady} onClick={() => coverFileRef.current?.click()}>
-                <ImagePlus size={16} /> Upload gambar sendiri
-              </button>
-              <input ref={coverFileRef} type="file" accept="image/*" hidden onChange={async (e) => {
-                const f = e.target.files?.[0]; if (!f) return;
-                if (f.size > 10 * 1024 * 1024) { setError('Gambar maks 10 MB.'); return; }
-                setBusy(true);
-                try {
-                  const blob = await upload(`vibe-music/covers/${f.name}`, f, { access: 'public', handleUploadUrl: '/api/upload' });
-                  await act({ action: 'playlist:cover', id: dialog.playlist!.id, cover: { kind: 'image', url: blob.url } });
-                  setDialog(null); flash('Cover playlist diganti.');
-                } catch (err) { setError((err as Error).message); } finally { setBusy(false); }
-              }} />
-              <div className="dialog-actions"><button className="btn-primary" onClick={() => setDialog(null)}>Selesai</button></div>
-            </> : dialog.kind === 'add' ? <>
+            {dialog.kind === 'add' ? <>
               <h2>Tambah ke playlist</h2>
               {playlists.filter((p) => !p.is_default).map((p) => {
                 const has = p.track_ids.includes(dialog.track!.id);
-                return <button key={p.id} className="dialog-pl" onClick={async () => {
-                  await act({ action: has ? 'playlist:remove' : 'playlist:add', id: p.id, trackId: dialog.track!.id });
-                  setDialog(null); flash(has ? `Dihapus dari ${p.name}.` : `Ditambah ke ${p.name}.`);
+                return <button key={p.id} className="dialog-pl" onClick={() => {
+                  toggleTrack(p, dialog.track!.id, has);
+                  setDialog(null);
                 }}><ListMusic size={17} /><span>{p.name}</span>{has && <Check size={16} className="eq" />}</button>;
               })}
               {!playlists.some((p) => !p.is_default) && <p className="sub">Belum ada playlist. Buat dulu di halaman Playlists.</p>}
@@ -414,13 +495,10 @@ export default function App() {
               <input autoFocus value={nameInput} placeholder="Nama playlist" onChange={(e) => setNameInput(e.target.value)} />
               <div className="dialog-actions">
                 <button className="btn-ghost" onClick={() => setDialog(null)}>Batal</button>
-                <button className="btn-primary" disabled={!nameInput.trim() || busy} onClick={async () => {
-                  setBusy(true);
-                  try {
-                    if (dialog.kind === 'create') { const d = await act({ action: 'playlist:create', name: nameInput.trim() }); if (d.playlist) setActiveId(d.playlist.id); flash('Playlist dibuat.'); }
-                    else { await act({ action: 'playlist:rename', id: dialog.playlist!.id, name: nameInput.trim() }); flash('Nama playlist diganti.'); }
-                    setDialog(null);
-                  } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+                <button className="btn-primary" disabled={!nameInput.trim()} onClick={() => {
+                  if (dialog.kind === 'create') createPlaylist(nameInput.trim());
+                  else renamePlaylist(dialog.playlist!.id, nameInput.trim());
+                  setDialog(null);
                 }}>Simpan</button>
               </div>
             </>}
