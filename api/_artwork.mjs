@@ -52,7 +52,7 @@ export async function findArtwork(track) {
   const { title, artist, skip, term: termOverride } = parseTrack(track);
   if (skip) return null;
   const term = termOverride || (artist ? `${artist} ${title}` : title);
-  const url = `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&media=music&entity=song&limit=10&country=ID`;
+  const url = `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&media=music&entity=song&limit=25&country=ID`;
   const r = await fetch(url);
   if (!r.ok) throw new Error(`iTunes ${r.status}`);
   const d = await r.json();
