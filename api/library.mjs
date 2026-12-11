@@ -1,5 +1,6 @@
 import { del } from '@vercel/blob';
 import { authed, blobReady, body, json, readMeta, writeMeta } from './_lib.mjs';
+import { findArtwork } from './_artwork.mjs';
 
 // GET  -> { blobReady, tracks (uploads), playlists }
 // POST { action, ... } -> playlist create/rename/delete/add/remove,
@@ -24,6 +25,9 @@ export default async function handler(req, res) {
         audio_url: String(b.url), artwork_url: b.artworkUrl || null,
         created_at: now, folder: 'Uploads',
       };
+      if (!track.artwork_url) {
+        try { const r = await findArtwork(track); if (r) { track.artwork_url = r.artwork_url; if (r.album) track.album = r.album; } } catch {}
+      }
       meta.tracks.unshift(track);
       await writeMeta(meta);
       return json(res, 200, { track, ...meta });
@@ -62,6 +66,15 @@ export default async function handler(req, res) {
     case 'playlist:remove': {
       const p = meta.playlists.find((x) => x.id === b.id);
       if (p) p.track_ids = p.track_ids.filter((id) => id !== b.trackId);
+      await writeMeta(meta);
+      return json(res, 200, meta);
+    }
+    case 'playlist:cover': {
+      const cover = b.cover && (b.cover.kind === 'image'
+        ? { kind: 'image', url: String(b.cover.url || '').slice(0, 500) }
+        : { kind: 'icon', icon: String(b.cover?.icon || 'music').slice(0, 30), hue: Math.min(359, Math.max(0, Number(b.cover?.hue) || 90)) });
+      if (b.id === 'default') meta.defaultCover = cover;
+      else { const p = meta.playlists.find((x) => x.id === b.id); if (p) p.cover = cover; }
       await writeMeta(meta);
       return json(res, 200, meta);
     }

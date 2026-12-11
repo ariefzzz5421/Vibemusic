@@ -1,9 +1,11 @@
 type VibeLogoMarkProps = { size?: number; className?: string };
 
 export default function VibeLogoMark({ size = 24, className = '' }: VibeLogoMarkProps) {
-  return <svg className={className} width={size} height={size} viewBox="0 0 48 48" fill="none" aria-hidden="true" focusable="false">
-    <circle cx="24" cy="24" r="19" stroke="currentColor" strokeOpacity=".5" strokeWidth="1.5"/>
-    <path d="M15 27v-6m6 12V15m6 13v-8m6 13V15m6 12v-6" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round"/>
-    <circle cx="24" cy="24" r="2.3" fill="var(--color-signal)"/>
-  </svg>;
+  return (
+    <svg className={className} width={size} height={size} viewBox="0 0 64 64" fill="none" aria-hidden="true" focusable="false">
+      <rect width="64" height="64" rx="16" fill="#10130b" />
+      <path d="M15 15 L32 49 L49 15" stroke="#b7e04a" strokeWidth="7" strokeLinecap="round" strokeLinejoin="round" />
+      <circle cx="32" cy="49" r="3.4" fill="#f2f4ec" />
+    </svg>
+  );
 }

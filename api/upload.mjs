@@ -10,7 +10,7 @@ export default async function handler(req, res) {
       body: await body(req),
       request: req,
       onBeforeGenerateToken: async () => ({
-        allowedContentTypes: ['audio/mpeg', 'audio/mp3', 'audio/wav', 'audio/x-wav', 'audio/ogg', 'audio/mp4', 'audio/x-m4a', 'audio/flac', 'audio/aac', 'audio/webm'],
+        allowedContentTypes: ['audio/mpeg', 'audio/mp3', 'audio/wav', 'audio/x-wav', 'audio/ogg', 'audio/mp4', 'audio/x-m4a', 'audio/flac', 'audio/aac', 'audio/webm', 'image/jpeg', 'image/png', 'image/webp', 'image/gif'],
         maximumSizeInBytes: 100 * 1024 * 1024,
         addRandomSuffix: true,
       }),

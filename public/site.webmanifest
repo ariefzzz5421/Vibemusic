@@ -4,9 +4,14 @@
   "description": "Your music. Your room.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0B0911",
-  "theme_color": "#0B0911",
+  "background_color": "#10130b",
+  "theme_color": "#10130b",
   "icons": [
-    { "src": "/vibe-mark.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+    {
+      "src": "/vibe-mark.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
   ]
 }

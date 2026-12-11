@@ -110,3 +110,58 @@ h1{font-family:'Space Grotesk',sans-serif;margin:0}
   .row-folder{display:none}
   .toast{bottom:150px}
 }
+
+/* Playlist covers + tidy cards */
+.pl-cover{aspect-ratio:1;display:grid;place-items:center;color:rgba(255,255,255,.92);overflow:hidden;flex:none;width:100%}
+.pl-cover img{width:100%;height:100%;object-fit:cover}
+.hero .pl-cover{width:150px;height:150px;box-shadow:0 16px 40px rgba(0,0,0,.5)}
+.pl-grid{grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}
+.pl-card{min-width:0;overflow:hidden}
+.pl-cover-btn{position:relative;padding:0;display:block;width:100%}
+.pl-cover-edit{position:absolute;right:8px;bottom:8px;background:rgba(0,0,0,.55);color:#fff;border-radius:50%;width:28px;height:28px;display:grid;place-items:center}
+.pl-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.pl-count{color:var(--muted);font-size:14px}
+.pl-actions{flex-wrap:wrap}
+.cover-preview{display:grid;place-items:center}
+.cover-preview .pl-cover{width:96px;height:96px}
+.cover-icons{display:grid;grid-template-columns:repeat(6,1fr);gap:8px}
+.cover-icons button{aspect-ratio:1;display:grid;place-items:center;background:var(--panel2);border:1px solid var(--line);border-radius:12px;color:var(--muted)}
+.cover-icons button.on{border-color:var(--accent);color:var(--accent)}
+.cover-hues{display:flex;gap:8px;flex-wrap:wrap}
+.cover-hues button{width:34px;height:34px;border-radius:50%;border:2px solid transparent}
+.cover-hues button.on{border-color:var(--text)}
+.cover-upload{justify-content:center}
+.player-track[role=button]{cursor:pointer}
+
+/* Now Playing room */
+.now-room{position:fixed;inset:0;z-index:80;background:#0b0d08;overflow-y:auto;animation:nowUp .3s ease}
+@keyframes nowUp{from{transform:translateY(4%);opacity:.4}to{transform:none;opacity:1}}
+.now-bg{position:absolute;inset:0;overflow:hidden;opacity:.34}
+.now-bg img{width:100%;height:100%;object-fit:cover}
+.now-bg::after{content:'';position:absolute;inset:0;background:linear-gradient(180deg,rgba(11,13,8,.35),#0b0d08 78%)}
+.now-inner{position:relative;max-width:520px;margin:0 auto;padding:calc(14px + env(safe-area-inset-top)) 22px calc(30px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:18px}
+.now-head{display:flex;align-items:center;gap:8px;touch-action:none}
+.now-close{color:var(--text);width:44px;height:44px}
+.now-from{flex:1;text-align:center;display:flex;flex-direction:column;min-width:0}
+.now-from small{letter-spacing:.14em;color:var(--muted);font-size:10px;font-weight:700}
+.now-from strong{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.now-head-spacer{width:44px;flex:none}
+.now-art{display:grid;place-items:center;padding:6px 0 2px}
+.now-art .cover{width:min(320px,82vw)!important;height:min(320px,82vw)!important;border-radius:16px;box-shadow:0 24px 60px rgba(0,0,0,.6);font-size:64px}
+.now-meta{display:flex;flex-direction:column;gap:3px;min-width:0}
+.now-meta strong{font-family:'Space Grotesk';font-size:24px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.now-meta span{color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.now-seek input{width:100%;accent-color:var(--accent);height:5px}
+.now-times{display:flex;justify-content:space-between;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums;margin-top:2px}
+.now-btns{display:flex;align-items:center;justify-content:space-between;padding:0 4px}
+.now-btns .big-icon{width:52px;height:52px;color:var(--text)}
+.now-play{width:68px;height:68px;border-radius:50%;background:var(--text);color:#000;display:grid;place-items:center;transition:transform .15s}
+.now-play:hover{transform:scale(1.06)}
+.now-queue{background:rgba(18,20,15,.82);border:1px solid var(--line);border-radius:16px;padding:14px}
+.now-queue h3{margin:0 0 8px;display:flex;align-items:center;gap:8px;font-size:15px}
+.now-q-row{display:flex;align-items:center;gap:12px;width:100%;padding:7px 6px;border-radius:10px;text-align:left}
+.now-q-row:hover{background:var(--panel2)}
+.now-q-row span{flex:1;min-width:0;display:flex;flex-direction:column}
+.now-q-row strong,.now-q-row small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.now-q-row small{color:var(--muted)}
+@media(max-width:760px){.hero .pl-cover{width:104px;height:104px}}

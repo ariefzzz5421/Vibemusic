@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { upload } from '@vercel/blob/client';
-import { AudioLines, Check, FolderPlus, Home, Library, ListMusic, Lock, LogOut, Music2, Pause, Pencil, Play, Plus, Repeat, Repeat1, Search, Shuffle, SkipBack, SkipForward, Trash2, Upload, Volume2, VolumeX, X } from 'lucide-react';
+import { AudioLines, Check, ChevronDown, Crown, Disc3, Drum, Flame, FolderPlus, Guitar, Headphones, Heart, Home, ImagePlus, Library, ListMusic, ListOrdered, Lock, LogOut, Mic, Moon, Music2, Palette, Pause, Pencil, Piano, Play, Plus, Radio, Repeat, Repeat1, Search, Shuffle, SkipBack, SkipForward, Sparkles, Star, Sun, Trash2, Upload, Volume2, VolumeX, Waves, X, Zap } from 'lucide-react';
 import VibeLogoMark from './VibeLogoMark';
 
-type Track = { id: string; title: string; artist: string; audio_url: string; artwork_url: string | null; created_at: string; folder: string };
-type Playlist = { id: string; name: string; created_at: string; is_default: number; track_ids: string[] };
+type Track = { id: string; title: string; artist: string; audio_url: string; artwork_url: string | null; album?: string | null; created_at: string; folder: string };
+type CoverChoice = { kind: 'icon'; icon: string; hue: number } | { kind: 'image'; url: string };
+type Playlist = { id: string; name: string; created_at: string; is_default: number; track_ids: string[]; cover?: CoverChoice | null };
 const stamp = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 const initials = (s: string) => s.split(/\s+/).map((x) => x[0]).join('').slice(0, 2).toUpperCase();
 const hue = (s: string) => [...s].reduce((a, c) => a + c.charCodeAt(0) * 7, 0) % 360;
@@ -13,6 +14,28 @@ function Cover({ track, size = 48 }: { track: Track; size?: number }) {
   return (
     <div className="cover" style={{ width: size, height: size, background: `linear-gradient(135deg,hsl(${hue(track.title)} 55% 32%),hsl(${(hue(track.title) + 60) % 360} 60% 18%))` }}>
       {track.artwork_url ? <img src={track.artwork_url} alt="" loading="lazy" onError={(e) => e.currentTarget.remove()} /> : <span>{initials(track.title)}</span>}
+    </div>
+  );
+}
+const COVER_ICONS: Record<string, typeof Music2> = {
+  music: Music2, guitar: Guitar, piano: Piano, drum: Drum, mic: Mic,
+  headphones: Headphones, disc: Disc3, radio: Radio, heart: Heart, star: Star,
+  zap: Zap, moon: Moon, sun: Sun, flame: Flame, waves: Waves,
+  sparkles: Sparkles, crown: Crown, list: ListMusic,
+};
+const COVER_HUES = [90, 150, 190, 220, 265, 310, 345, 25, 45];
+function PlaylistCover({ playlist, size, radius = 12 }: { playlist?: Playlist; size?: number; radius?: number }) {
+  const cover = playlist?.cover;
+  const style: React.CSSProperties = {
+    ...(size ? { width: size, height: size } : {}), borderRadius: radius,
+    background: cover?.kind === 'icon'
+      ? `linear-gradient(135deg,hsl(${cover.hue} 60% 34%),hsl(${(cover.hue + 60) % 360} 65% 16%))`
+      : `linear-gradient(135deg,hsl(${hue(playlist?.name || 'Vibe')} 55% 30%),hsl(${(hue(playlist?.name || 'Vibe') + 70) % 360} 60% 14%))`,
+  };
+  const Icon = (cover?.kind === 'icon' && COVER_ICONS[cover.icon]) || ListMusic;
+  return (
+    <div className="pl-cover" style={style}>
+      {cover?.kind === 'image' ? <img src={cover.url} alt="" onError={(e) => e.currentTarget.remove()} /> : <Icon size={size ? Math.round(size * 0.42) : 34} />}
     </div>
   );
 }
@@ -34,7 +57,9 @@ export default function App() {
   const [duration, setDuration] = useState(0); const [position, setPosition] = useState(0); const [volume, setVolume] = useState(0.8);
   const [shuffle, setShuffle] = useState(false); const [repeat, setRepeat] = useState<'off' | 'all' | 'one'>('off');
   const [notice, setNotice] = useState(''); const [error, setError] = useState(''); const [busy, setBusy] = useState(false);
-  const [dialog, setDialog] = useState<null | { kind: 'create' | 'rename' | 'add'; playlist?: Playlist; track?: Track }>(null);
+  const [dialog, setDialog] = useState<null | { kind: 'create' | 'rename' | 'add' | 'cover'; playlist?: Playlist; track?: Track }>(null);
+  const [nowOpen, setNowOpen] = useState(false); const [dragY, setDragY] = useState(0);
+  const touchY = useRef<number | null>(null); const coverFileRef = useRef<HTMLInputElement>(null);
   const [nameInput, setNameInput] = useState('');
   const [files, setFiles] = useState<File[]>([]); const [uploadPct, setUploadPct] = useState<number | null>(null);
   const audio = useRef<HTMLAudioElement>(null); const fileRef = useRef<HTMLInputElement>(null);
@@ -45,7 +70,7 @@ export default function App() {
 
   const load = useCallback(async () => {
     const [lib, staticTracks, staticPlaylists] = await Promise.all([
-      api<{ blobReady: boolean; tracks: Track[]; playlists: Playlist[] }>('/api/library'),
+      api<{ blobReady: boolean; tracks: Track[]; playlists: Playlist[]; defaultCover?: CoverChoice }>('/api/library'),
       fetch('/static-tracks.json').then((r) => r.ok ? r.json() : []).catch(() => []),
       fetch('/static-playlists.json').then((r) => r.ok ? r.json() : []).catch(() => []),
     ]);
@@ -55,6 +80,7 @@ export default function App() {
     setTracks([...uploaded, ...(staticTracks as Track[]).filter((t) => !seen.has(t.id))]);
     const base: Playlist[] = (staticPlaylists as Playlist[]).length
       ? staticPlaylists : [{ id: 'default', name: 'My Music', created_at: '', is_default: 1, track_ids: [] }];
+    if (lib.defaultCover && base[0]) base[0] = { ...base[0], cover: lib.defaultCover };
     setPlaylists([...base.filter((p) => p.is_default), ...(lib.playlists || [])]);
   }, []);
   useEffect(() => { if (authed) load().catch((e) => setError(e.message)); }, [authed, load]);
@@ -73,8 +99,14 @@ export default function App() {
   }, [tracks, active, query]);
   const suggestions = useMemo(() => query.trim() ? visible.slice(0, 6) : tracks.slice(0, 5), [query, visible, tracks]);
 
-  const playTrack = (t: Track) => {
-    if (current?.id === t.id) { toggle(); return; }
+  const queue = useMemo(() => {
+    if (!current || !visible.length) return visible;
+    const i = visible.findIndex((t) => t.id === current.id);
+    return i < 0 ? visible : [...visible.slice(i + 1), ...visible.slice(0, i)];
+  }, [visible, current]);
+  const playTrack = (t: Track, openRoom = false) => {
+    if (openRoom) setNowOpen(true);
+    if (current?.id === t.id) { if (!openRoom) toggle(); return; }
     setCurrent(t); setPosition(0);
     requestAnimationFrame(() => { audio.current?.play().then(() => setPlaying(true)).catch(() => {}); });
   };
@@ -133,7 +165,7 @@ export default function App() {
   );
 
   const trackRow = (t: Track, i: number) => (
-    <div key={t.id} className={`row ${current?.id === t.id ? 'row-active' : ''}`} onClick={() => playTrack(t)}>
+    <div key={t.id} className={`row ${current?.id === t.id ? 'row-active' : ''}`} onClick={() => playTrack(t, true)}>
       <span className="row-idx">{current?.id === t.id && playing ? <AudioLines size={16} className="eq" /> : i + 1}</span>
       <Cover track={t} />
       <div className="row-meta"><strong>{t.title}</strong><span>{t.artist}</span></div>
@@ -191,11 +223,15 @@ export default function App() {
             <div className="pl-grid">
               {playlists.map((p) => (
                 <div key={p.id} className="pl-card">
-                  <div className="pl-art" style={{ background: `linear-gradient(135deg,hsl(${hue(p.name)} 55% 30%),hsl(${(hue(p.name) + 70) % 360} 60% 16%))` }}><ListMusic size={30} /></div>
-                  <strong>{p.name}</strong>
-                  <span>{p.is_default ? tracks.length : p.track_ids.length} lagu{p.is_default ? ' · semua library' : ''}</span>
+                  <button className="pl-cover-btn" title="Ganti cover" onClick={() => setDialog({ kind: 'cover', playlist: p })}>
+                    <PlaylistCover playlist={p} />
+                    <span className="pl-cover-edit"><Palette size={15} /></span>
+                  </button>
+                  <strong className="pl-name">{p.name}</strong>
+                  <span className="pl-count">{p.is_default ? tracks.length : p.track_ids.length} lagu</span>
                   <div className="pl-actions">
                     <button className="btn-ghost" onClick={() => { setActiveId(p.id); nav('/'); }}><Play size={15} /> Buka</button>
+                    <button className="icon-btn" title="Cover" onClick={() => setDialog({ kind: 'cover', playlist: p })}><Palette size={16} /></button>
                     {!p.is_default && <>
                       <button className="icon-btn" title="Ganti nama" onClick={() => { setNameInput(p.name); setDialog({ kind: 'rename', playlist: p }); }}><Pencil size={16} /></button>
                       <button className="icon-btn danger" title="Hapus playlist" onClick={async () => { if (confirm(`Hapus playlist "${p.name}"?`)) { await act({ action: 'playlist:delete', id: p.id }); flash('Playlist dihapus.'); } }}><Trash2 size={16} /></button>
@@ -222,7 +258,7 @@ export default function App() {
               )}
             </div>
             <div className="hero">
-              <div className="hero-art" style={{ background: `linear-gradient(135deg,hsl(${hue(active?.name || 'Vibe')} 55% 30%),hsl(${(hue(active?.name || 'Vibe') + 70) % 360} 60% 14%))` }}><ListMusic size={44} /></div>
+              <PlaylistCover playlist={active} size={150} radius={14} />
               <div><small>PLAYLIST</small><h1>{query ? `Hasil "${query}"` : active?.name || 'My Music'}</h1>
                 <p>{visible.length} lagu · library pribadi kamu</p>
                 <button className="btn-primary" disabled={!visible.length} onClick={() => visible[0] && playTrack(visible[0])}><Play size={17} /> Putar</button>
@@ -243,7 +279,7 @@ export default function App() {
       </nav>
 
       <footer className="player">
-        <div className="player-track">
+        <div className="player-track" onClick={() => current && setNowOpen(true)} role={current ? "button" : undefined}>
           {current ? <><Cover track={current} size={52} /><div><strong>{current.title}</strong><span>{current.artist}</span></div></>
             : <div><strong>Vibe Music</strong><span>Pilih lagu untuk mulai</span></div>}
         </div>
@@ -273,12 +309,97 @@ export default function App() {
           onLoadedMetadata={(e) => { setDuration(e.currentTarget.duration || 0); e.currentTarget.volume = volume; }}
           onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={onEnded} />
       </footer>
+
+      {nowOpen && current && (
+        <div className="now-room" style={{ transform: `translateY(${dragY}px)`, transition: dragY ? 'none' : 'transform .28s ease' }}>
+          {current.artwork_url && <div className="now-bg"><img src={current.artwork_url} alt="" /></div>}
+          <div className="now-inner">
+            <div className="now-head"
+              onTouchStart={(e) => { touchY.current = e.touches[0].clientY; }}
+              onTouchMove={(e) => { if (touchY.current !== null) setDragY(Math.max(0, e.touches[0].clientY - touchY.current)); }}
+              onTouchEnd={() => { if (dragY > 110) setNowOpen(false); setDragY(0); touchY.current = null; }}>
+              <button className="icon-btn now-close" title="Tutup" onClick={() => setNowOpen(false)}><ChevronDown size={26} /></button>
+              <div className="now-from"><small>SEDANG DIPUTAR DARI</small><strong>{active?.name || 'My Music'}</strong></div>
+              <span className="now-head-spacer" />
+            </div>
+            <div className="now-art"><Cover track={current} size={320} /></div>
+            <div className="now-meta">
+              <strong>{current.title}</strong>
+              <span>{current.artist}{current.album ? ` · ${current.album}` : ''}</span>
+            </div>
+            <div className="now-seek">
+              <input type="range" min={0} max={duration || 0} step={0.1} value={position}
+                onChange={(e) => { const v = Number(e.target.value); setPosition(v); if (audio.current) audio.current.currentTime = v; }} />
+              <div className="now-times"><span>{stamp(position)}</span><span>-{stamp(Math.max(0, duration - position))}</span></div>
+            </div>
+            <div className="now-btns">
+              <button className={`icon-btn ${shuffle ? 'on' : ''}`} onClick={() => setShuffle(!shuffle)} title="Shuffle"><Shuffle size={20} /></button>
+              <button className="icon-btn big-icon" onClick={() => step(-1)} title="Sebelumnya"><SkipBack size={30} /></button>
+              <button className="now-play" onClick={toggle} title={playing ? 'Pause' : 'Play'}>{playing ? <Pause size={30} /> : <Play size={30} />}</button>
+              <button className="icon-btn big-icon" onClick={() => step(1)} title="Berikutnya"><SkipForward size={30} /></button>
+              <button className={`icon-btn ${repeat !== 'off' ? 'on' : ''}`} title="Repeat"
+                onClick={() => setRepeat(repeat === 'off' ? 'all' : repeat === 'all' ? 'one' : 'off')}>
+                {repeat === 'one' ? <Repeat1 size={20} /> : <Repeat size={20} />}</button>
+            </div>
+            <div className="now-queue">
+              <h3><ListOrdered size={17} /> Berikutnya</h3>
+              {queue.slice(0, 12).map((t) => (
+                <button key={t.id} className="now-q-row" onClick={() => playTrack(t)}>
+                  <Cover track={t} size={42} />
+                  <span><strong>{t.title}</strong><small>{t.artist}</small></span>
+                </button>
+              ))}
+              {!queue.length && <p className="sub">Antrean kosong.</p>}
+            </div>
+          </div>
+        </div>
+      )}
       {notice && <div className="toast"><Check size={16} /> {notice}</div>}
 
       {dialog && (
         <div className="overlay" onClick={() => setDialog(null)}>
           <div className="dialog" onClick={(e) => e.stopPropagation()}>
-            {dialog.kind === 'add' ? <>
+            {dialog.kind === 'cover' ? <>
+              <h2>Cover playlist</h2>
+              <div className="cover-preview"><PlaylistCover playlist={dialog.playlist} size={96} radius={14} /></div>
+              <small className="sub">Pilih ikon</small>
+              <div className="cover-icons">
+                {Object.entries(COVER_ICONS).map(([name, Icon]) => (
+                  <button key={name} className={dialog.playlist?.cover?.kind === 'icon' && dialog.playlist.cover.icon === name ? 'on' : ''}
+                    onClick={async () => {
+                      const hueNow = dialog.playlist?.cover?.kind === 'icon' ? dialog.playlist.cover.hue : 90;
+                      await act({ action: 'playlist:cover', id: dialog.playlist!.id, cover: { kind: 'icon', icon: name, hue: hueNow } });
+                      setDialog((d) => d ? { ...d, playlist: { ...d.playlist!, cover: { kind: 'icon', icon: name, hue: hueNow } } } : d);
+                    }}><Icon size={20} /></button>
+                ))}
+              </div>
+              <small className="sub">Warna</small>
+              <div className="cover-hues">
+                {COVER_HUES.map((h) => (
+                  <button key={h} aria-label={`Warna ${h}`} style={{ background: `linear-gradient(135deg,hsl(${h} 60% 40%),hsl(${(h + 60) % 360} 65% 20%))` }}
+                    className={dialog.playlist?.cover?.kind === 'icon' && dialog.playlist.cover.hue === h ? 'on' : ''}
+                    onClick={async () => {
+                      const iconNow = dialog.playlist?.cover?.kind === 'icon' ? dialog.playlist.cover.icon : 'music';
+                      await act({ action: 'playlist:cover', id: dialog.playlist!.id, cover: { kind: 'icon', icon: iconNow, hue: h } });
+                      setDialog((d) => d ? { ...d, playlist: { ...d.playlist!, cover: { kind: 'icon', icon: iconNow, hue: h } } } : d);
+                    }} />
+                ))}
+              </div>
+              <button className="btn-ghost cover-upload" disabled={busy || !blobReady} onClick={() => coverFileRef.current?.click()}>
+                <ImagePlus size={16} /> Upload gambar sendiri
+              </button>
+              <input ref={coverFileRef} type="file" accept="image/*" hidden onChange={async (e) => {
+                const f = e.target.files?.[0]; if (!f) return;
+                if (f.size > 10 * 1024 * 1024) { setError('Gambar maks 10 MB.'); return; }
+                setBusy(true);
+                try {
+                  const blob = await upload(`vibe-music/covers/${f.name}`, f, { access: 'public', handleUploadUrl: '/api/upload' });
+                  await act({ action: 'playlist:cover', id: dialog.playlist!.id, cover: { kind: 'image', url: blob.url } });
+                  setDialog(null); flash('Cover playlist diganti.');
+                } catch (err) { setError((err as Error).message); } finally { setBusy(false); }
+              }} />
+              <div className="dialog-actions"><button className="btn-primary" onClick={() => setDialog(null)}>Selesai</button></div>
+            </> : dialog.kind === 'add' ? <>
               <h2>Tambah ke playlist</h2>
               {playlists.filter((p) => !p.is_default).map((p) => {
                 const has = p.track_ids.includes(dialog.track!.id);

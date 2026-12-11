@@ -36,7 +36,7 @@ export async function readMeta() {
   const r = await fetch(blobs[0].url, { cache: 'no-store' });
   if (!r.ok) return { tracks: [], playlists: [] };
   const d = await r.json();
-  return { tracks: d.tracks || [], playlists: d.playlists || [] };
+  return { ...d, tracks: d.tracks || [], playlists: d.playlists || [] };
 }
 export async function writeMeta(meta) {
   await put(META, JSON.stringify(meta), {
