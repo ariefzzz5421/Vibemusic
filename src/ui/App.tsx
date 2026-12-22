@@ -399,9 +399,8 @@ export default function App() {
             <div className="pl-grid">
               {playlists.map((p) => (
                 <div key={p.id} className="pl-card">
-                  <button className="pl-cover-btn" title={p.is_album ? p.name : 'Ganti cover'} onClick={() => p.is_album ? (setActiveId(p.id), nav('/')) : setDialog({ kind: 'cover', playlist: p })}>
+                  <button className="pl-cover-btn" title={p.name} onClick={() => { setActiveId(p.id); nav('/'); }}>
                     <PlaylistCover playlist={p} />
-                    {!p.is_album && <span className="pl-cover-edit"><Palette size={15} /></span>}
                   </button>
                   <strong className="pl-name">{p.name}</strong>
                   <span className="pl-count">{p.is_album ? 'Album · ' : ''}{p.is_default ? tracks.length : p.track_count ?? p.track_ids.length} lagu</span>

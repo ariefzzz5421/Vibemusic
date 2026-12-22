@@ -118,7 +118,6 @@ h1{font-family:'Space Grotesk',sans-serif;margin:0}
 .pl-grid{grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}
 .pl-card{min-width:0;overflow:hidden}
 .pl-cover-btn{position:relative;padding:0;display:block;width:100%}
-.pl-cover-edit{position:absolute;right:8px;bottom:8px;background:rgba(0,0,0,.55);color:#fff;border-radius:50%;width:28px;height:28px;display:grid;place-items:center}
 .pl-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
 .pl-count{color:var(--muted);font-size:14px}
 .pl-actions{flex-wrap:wrap}
