@@ -145,7 +145,7 @@ export default function App() {
   const touchY = useRef<number | null>(null);
   const [nameInput, setNameInput] = useState('');
   const [files, setFiles] = useState<File[]>([]); const [uploadPct, setUploadPct] = useState<number | null>(null);
-  const audio = useRef<HTMLAudioElement>(null); const fileRef = useRef<HTMLInputElement>(null);
+  const audio = useRef<HTMLAudioElement>(null); const fileRef = useRef<HTMLInputElement>(null); const artworkBackfillStarted = useRef(false);
 
   const nav = (p: string) => { history.pushState({}, '', p); setRoute(p); };
   useEffect(() => { const f = () => setRoute(location.pathname); addEventListener('popstate', f); return () => removeEventListener('popstate', f); }, []);
@@ -165,6 +165,24 @@ export default function App() {
       ? staticPlaylists : [{ id: 'default', name: 'My Music', created_at: '', is_default: 1, track_ids: [] }];
     if (lib.defaultCover && base[0]) base[0] = { ...base[0], cover: lib.defaultCover };
     setPlaylists([...base.filter((p) => p.is_default), ...(lib.playlists || [])]);
+    // One-time silent artwork backfill after the R2 migration: metadata in
+    // the old store is not readable from R2, so refill covers via iTunes.
+    if ((lib.storageReady ?? lib.r2Ready) && !artworkBackfillStarted.current
+      && uploaded.some((t) => !t.artwork_url)) {
+      artworkBackfillStarted.current = true;
+      void (async () => {
+        let matchedAny = false;
+        for (let batch = 0; batch < 6; batch += 1) {
+          const result = await api<{ matched: unknown[]; remaining: number }>('/api/artwork', {
+            method: 'POST', body: JSON.stringify({ limit: 15 }),
+          }).catch(() => null);
+          if (!result) break;
+          if (result.matched.length) matchedAny = true;
+          if (!result.remaining || !result.matched.length) break;
+        }
+        if (matchedAny) await load();
+      })();
+    }
   }, []);
   useEffect(() => { if (authed) load().catch((e) => setError(e.message)); }, [authed, load]);
 
