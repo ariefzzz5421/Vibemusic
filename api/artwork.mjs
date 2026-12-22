@@ -1,4 +1,5 @@
-import { authed, blobReady, body, json, readMeta, writeMeta } from './_lib.mjs';
+import { authed, body, json } from './_lib.mjs';
+import { r2Ready, readLibrary, writeMeta } from './_r2.mjs';
 import { findArtwork } from './_artwork.mjs';
 
 export const maxDuration = 60;
@@ -10,10 +11,10 @@ export const maxDuration = 60;
 export default async function handler(req, res) {
   if (!authed(req)) return json(res, 401, { error: 'PIN required' });
   if (req.method !== 'POST') return json(res, 405, { error: 'Method not allowed' });
-  if (!blobReady()) return json(res, 503, { error: 'Blob storage belum terhubung.' });
+  if (!r2Ready()) return json(res, 503, { error: 'Cloudflare R2 belum terhubung.' });
   const b = await body(req).catch(() => ({}));
   const limit = Math.min(Math.max(Number(b.limit) || 8, 1), 15);
-  const meta = await readMeta();
+  const meta = await readLibrary();
   const pending = meta.tracks.filter((t) => !t.artwork_url);
   const batch = pending.slice(0, limit);
   const matched = [], missed = [];

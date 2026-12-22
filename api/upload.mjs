@@ -1,23 +1,51 @@
-import { handleUpload } from '@vercel/blob/client';
 import { authed, body, json } from './_lib.mjs';
+import { MUSIC_PREFIX, presignUpload, publicObjectUrl, r2Ready } from './_r2.mjs';
 
-// Client-upload token route: audio goes browser -> Blob directly,
-// bypassing the serverless body-size limit.
+const AUDIO_TYPES = new Set([
+  'audio/mpeg', 'audio/mp3', 'audio/mp4', 'audio/x-m4a',
+]);
+const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+
+function safeFilename(value) {
+  return String(value || '')
+    .split(/[\\/]/).at(-1)
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .trim()
+    .slice(0, 180);
+}
+
+// POST { filename, contentType, size, kind: "audio" | "cover" }
+// Returns a short-lived presigned PUT URL. The file goes browser -> R2
+// directly (PutObjectCommand), bypassing the serverless body-size limit.
 export default async function handler(req, res) {
   if (!authed(req)) return json(res, 401, { error: 'PIN required' });
+  if (req.method !== 'POST') return json(res, 405, { error: 'Method not allowed' });
+  if (!r2Ready()) return json(res, 503, { error: 'Cloudflare R2 belum terhubung. Periksa env R2 di Vercel lalu redeploy.' });
+
   try {
-    const result = await handleUpload({
-      body: await body(req),
-      request: req,
-      onBeforeGenerateToken: async () => ({
-        allowedContentTypes: ['audio/mpeg', 'audio/mp3', 'audio/wav', 'audio/x-wav', 'audio/ogg', 'audio/mp4', 'audio/x-m4a', 'audio/flac', 'audio/aac', 'audio/webm', 'image/jpeg', 'image/png', 'image/webp', 'image/gif'],
-        maximumSizeInBytes: 100 * 1024 * 1024,
-        addRandomSuffix: true,
-      }),
-      onUploadCompleted: async () => {},
-    });
-    return json(res, 200, result);
-  } catch (e) {
-    return json(res, 400, { error: e.message || 'Upload gagal' });
+    const b = await body(req);
+    const filename = safeFilename(b.filename);
+    const contentType = String(b.contentType || 'application/octet-stream').toLowerCase();
+    const size = Number(b.size) || 0;
+    const kind = b.kind === 'cover' ? 'cover' : 'audio';
+
+    if (!filename) return json(res, 400, { error: 'Nama file kosong.' });
+    if (kind === 'audio') {
+      if (!/\.(mp3|m4a)$/i.test(filename) || !AUDIO_TYPES.has(contentType)) {
+        return json(res, 400, { error: 'Upload lagu hanya menerima MP3 atau M4A.' });
+      }
+      if (size > 100 * 1024 * 1024) return json(res, 400, { error: 'File maks 100 MB.' });
+    } else {
+      if (!IMAGE_TYPES.has(contentType)) return json(res, 400, { error: 'Cover harus gambar JPEG, PNG, WebP, atau GIF.' });
+      if (size > 10 * 1024 * 1024) return json(res, 400, { error: 'Gambar maks 10 MB.' });
+    }
+
+    const key = kind === 'cover'
+      ? `${MUSIC_PREFIX}covers/${filename}`
+      : `${MUSIC_PREFIX}${filename}`;
+    const uploadUrl = await presignUpload({ key, contentType });
+    return json(res, 200, { uploadUrl, key, url: publicObjectUrl(key) });
+  } catch (error) {
+    return json(res, 400, { error: error.message || 'Upload gagal disiapkan.' });
   }
 }

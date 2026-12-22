@@ -1,4 +1,4 @@
-// Built-in library manifest (repo Music/) for one-time Blob migration.
+// Built-in library manifest (repo Music/) for one-time R2 migration.
 export const MANIFEST = [
  {
   "id": "QWRhIFlhbmcgSGlsYW5nLm1wMw",

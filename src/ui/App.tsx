@@ -1,9 +1,8 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { upload } from '@vercel/blob/client';
 import { AudioLines, Check, ChevronDown, Crown, Disc3, Drum, Flame, FolderPlus, Guitar, Headphones, Heart, Home, ImagePlus, Library, ListMusic, ListOrdered, Lock, LogOut, Mic, Moon, Music2, Palette, Pause, Pencil, Piano, Play, Plus, Radio, Repeat, Repeat1, Search, Shuffle, SkipBack, SkipForward, Sparkles, Star, Sun, Trash2, Upload, Volume2, VolumeX, Waves, X, Zap } from 'lucide-react';
 import VibeLogoMark from './VibeLogoMark';
 
-type Track = { id: string; title: string; artist: string; audio_url: string; artwork_url: string | null; album?: string | null; created_at: string; folder: string };
+type Track = { id: string; key?: string; title: string; artist: string; audio_url: string; artwork_url: string | null; album?: string | null; created_at: string; folder: string; size?: number | null };
 type CoverChoice = { kind: 'icon'; icon: string; hue: number } | { kind: 'image'; url: string };
 type Playlist = { id: string; name: string; created_at: string; is_default: number; track_ids: string[]; cover?: CoverChoice | null };
 const stamp = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
@@ -42,8 +41,8 @@ function PlaylistCover({ playlist, size, radius = 12 }: { playlist?: Playlist; s
 /* Cover picker: draft is LOCAL state only — taps are instant, network happens
    once on "Selesai" (or on image upload). Memoized so player timeupdate
    re-renders of the app never touch this grid. */
-const CoverDialog = memo(function CoverDialog({ playlist, blobReady, onClose, onSave }: {
-  playlist: Playlist; blobReady: boolean;
+const CoverDialog = memo(function CoverDialog({ playlist, storageReady, onClose, onSave }: {
+  playlist: Playlist; storageReady: boolean;
   onClose: () => void; onSave: (cover: CoverChoice) => void;
 }) {
   const initial = playlist.cover?.kind === 'icon' ? playlist.cover : { kind: 'icon' as const, icon: 'music', hue: 90 };
@@ -79,7 +78,7 @@ const CoverDialog = memo(function CoverDialog({ playlist, blobReady, onClose, on
           ))}
         </div>
         {err && <p className="err">{err}</p>}
-        <button className="btn-ghost cover-upload" disabled={uploading || !blobReady} onClick={() => fileRef.current?.click()}>
+        <button className="btn-ghost cover-upload" disabled={uploading || !storageReady} onClick={() => fileRef.current?.click()}>
           <ImagePlus size={16} /> {uploading ? 'Mengunggah…' : 'Upload gambar sendiri'}
         </button>
         <input ref={fileRef} type="file" accept="image/*" hidden onChange={async (e) => {
@@ -87,8 +86,8 @@ const CoverDialog = memo(function CoverDialog({ playlist, blobReady, onClose, on
           if (f.size > 10 * 1024 * 1024) { setErr('Gambar maks 10 MB.'); return; }
           setUploading(true); setErr('');
           try {
-            const blob = await upload(`vibe-music/covers/${f.name}`, f, { access: 'public', handleUploadUrl: '/api/upload' });
-            onSave({ kind: 'image', url: blob.url });
+            const uploaded = await uploadToR2(f, 'cover');
+            onSave({ kind: 'image', url: uploaded.url });
             onClose();
           } catch (ex) { setErr((ex as Error).message); } finally { setUploading(false); }
         }} />
@@ -104,12 +103,38 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
   return d as T;
 }
 
+async function uploadToR2(file: File, kind: 'audio' | 'cover', onProgress?: (pct: number) => void) {
+  const signed = await api<{ uploadUrl: string; key: string; url: string }>('/api/upload', {
+    method: 'POST',
+    body: JSON.stringify({
+      filename: file.name,
+      contentType: file.type || (file.name.toLowerCase().endsWith('.m4a') ? 'audio/x-m4a' : 'audio/mpeg'),
+      size: file.size,
+      kind,
+    }),
+  });
+  await new Promise<void>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('PUT', signed.uploadUrl);
+    xhr.setRequestHeader('content-type', file.type || (file.name.toLowerCase().endsWith('.m4a') ? 'audio/x-m4a' : 'audio/mpeg'));
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable) onProgress?.(Math.round((event.loaded / event.total) * 100));
+    };
+    xhr.onload = () => xhr.status >= 200 && xhr.status < 300
+      ? resolve()
+      : reject(new Error(`Upload ke Cloudflare R2 gagal (${xhr.status}).`));
+    xhr.onerror = () => reject(new Error('Upload ke Cloudflare R2 gagal. Periksa koneksi/CORS bucket.'));
+    xhr.send(file);
+  });
+  return signed;
+}
+
 export default function App() {
   const [authed, setAuthed] = useState<boolean | null>(null);
   const [pin, setPin] = useState(''); const [pinErr, setPinErr] = useState('');
   const [route, setRoute] = useState(location.pathname);
   const [tracks, setTracks] = useState<Track[]>([]); const [playlists, setPlaylists] = useState<Playlist[]>([]);
-  const [blobReady, setBlobReady] = useState(true);
+  const [storageReady, setBlobReady] = useState(true);
   const [activeId, setActiveId] = useState('default'); const [query, setQuery] = useState(''); const [searchFocus, setSearchFocus] = useState(false);
   const [current, setCurrent] = useState<Track | null>(null); const [playing, setPlaying] = useState(false);
   const [duration, setDuration] = useState(0); const [position, setPosition] = useState(0); const [volume, setVolume] = useState(0.8);
@@ -128,11 +153,11 @@ export default function App() {
 
   const load = useCallback(async () => {
     const [lib, staticTracks, staticPlaylists] = await Promise.all([
-      api<{ blobReady: boolean; tracks: Track[]; playlists: Playlist[]; defaultCover?: CoverChoice }>('/api/library'),
+      api<{ storageReady: boolean; r2Ready: boolean; tracks: Track[]; playlists: Playlist[]; defaultCover?: CoverChoice }>('/api/library'),
       fetch('/static-tracks.json').then((r) => r.ok ? r.json() : []).catch(() => []),
       fetch('/static-playlists.json').then((r) => r.ok ? r.json() : []).catch(() => []),
     ]);
-    setBlobReady(lib.blobReady);
+    setBlobReady(lib.storageReady);
     const uploaded = lib.tracks || [];
     const seen = new Set(uploaded.map((t) => t.id));
     setTracks([...uploaded, ...(staticTracks as Track[]).filter((t) => !seen.has(t.id))]);
@@ -256,11 +281,8 @@ export default function App() {
       for (const f of files) {
         const clean = f.name.replace(/\.[^.]+$/, '').replace(/[_]+/g, ' ').trim();
         const parts = clean.split(/\s+-\s+/, 2);
-        const blob = await upload(`vibe-music/audio/${f.name}`, f, {
-          access: 'public', handleUploadUrl: '/api/upload',
-          onUploadProgress: ({ percentage }) => setUploadPct(Math.round(percentage)),
-        });
-        await act({ action: 'track:add', url: blob.url, title: parts.length > 1 ? parts[1] : clean, artist: parts.length > 1 ? parts[0] : 'Unknown artist' });
+        const uploaded = await uploadToR2(f, 'audio', setUploadPct);
+        await act({ action: 'track:add', key: uploaded.key, url: uploaded.url, title: parts.length > 1 ? parts[1] : clean, artist: parts.length > 1 ? parts[0] : 'Unknown artist' });
       }
       setFiles([]); setUploadPct(null); flash('Upload selesai — lagu langsung masuk library.'); nav('/');
     } catch (e) { setError((e as Error).message); }
@@ -287,7 +309,7 @@ export default function App() {
       <div className="row-meta"><strong>{t.title}</strong><span>{t.artist}</span></div>
       <span className="row-folder">{t.folder}</span>
       <button className="icon-btn" title="Tambah ke playlist" onClick={(e) => { e.stopPropagation(); setDialog({ kind: 'add', track: t }); }}><Plus size={18} /></button>
-      {t.id.startsWith('up_') && <button className="icon-btn danger" title="Hapus lagu" onClick={async (e) => { e.stopPropagation(); if (confirm(`Hapus "${t.title}"?`)) { await act({ action: 'track:delete', id: t.id }); flash('Lagu dihapus.'); } }}><Trash2 size={17} /></button>}
+      {(t.key || t.id.startsWith('up_') || t.id.startsWith('r2_')) && <button className="icon-btn danger" title="Hapus lagu" onClick={async (e) => { e.stopPropagation(); if (confirm(`Hapus "${t.title}"?`)) { await act({ action: 'track:delete', id: t.id }); flash('Lagu dihapus.'); } }}><Trash2 size={17} /></button>}
     </div>
   );
 
@@ -313,24 +335,24 @@ export default function App() {
       </aside>
 
       <main className="main">
-        {!blobReady && <div className="setup-banner">Storage Blob belum terhubung — upload &amp; playlist online aktif setelah kamu buat Blob store di Vercel (Storage → Create → Blob, hubungkan ke project ini) lalu redeploy. Library bawaan tetap bisa diputar.</div>}
+        {!storageReady && <div className="setup-banner">Cloudflare R2 belum terhubung — periksa env R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME, dan NEXT_PUBLIC_R2_PUBLIC_URL di Vercel lalu redeploy.</div>}
         {error && <div className="setup-banner err-banner">{error}<button className="icon-btn" onClick={() => setError('')}><X size={16} /></button></div>}
 
         {route === '/upload' ? (
           <section className="page">
             <h1>Upload musik</h1>
-            <p className="sub">File tersimpan di Vercel Blob dan otomatis terdeteksi di library — langsung bisa diputar, tanpa redeploy.</p>
+            <p className="sub">File MP3/M4A tersimpan di Cloudflare R2 folder VibeMusic/ dan otomatis terdeteksi di library — langsung bisa diputar, tanpa redeploy.</p>
             <div className="drop" onClick={() => fileRef.current?.click()} onDragOver={(e) => e.preventDefault()}
               onDrop={(e) => { e.preventDefault(); setFiles([...e.dataTransfer.files].filter((f) => f.type.startsWith('audio'))); }}>
               <Upload size={34} />
               <strong>{files.length ? `${files.length} file dipilih` : 'Ketuk atau jatuhkan file audio'}</strong>
-              <span>MP3 · WAV · OGG · M4A · FLAC — maks 100 MB/file</span>
+              <span>MP3 · M4A — maks 100 MB/file</span>
               {files.map((f) => <span key={f.name} className="file-chip"><Music2 size={14} /> {f.name}</span>)}
             </div>
-            <input ref={fileRef} type="file" accept="audio/*" multiple hidden onChange={(e) => setFiles([...(e.target.files || [])])} />
+            <input ref={fileRef} type="file" accept=".mp3,.m4a,audio/mpeg,audio/mp4,audio/x-m4a" multiple hidden onChange={(e) => setFiles([...(e.target.files || [])])} />
             {uploadPct !== null && <div className="progress"><div style={{ width: `${uploadPct}%` }} /><span>{uploadPct}%</span></div>}
-            <button className="btn-primary big" disabled={!files.length || busy || !blobReady} onClick={doUpload}>{busy ? 'Mengunggah…' : 'Upload ke library'}</button>
-            {!blobReady && <p className="sub">Blob belum terhubung — selesaikan setup di banner atas dulu.</p>}
+            <button className="btn-primary big" disabled={!files.length || busy || !storageReady} onClick={doUpload}>{busy ? 'Mengunggah…' : 'Upload ke library'}</button>
+            {!storageReady && <p className="sub">Cloudflare R2 belum terhubung — selesaikan setup env di banner atas dulu.</p>}
           </section>
         ) : route === '/playlists' ? (
           <section className="page">
@@ -473,7 +495,7 @@ export default function App() {
       {notice && <div className="toast"><Check size={16} /> {notice}</div>}
 
       {dialog?.kind === 'cover' && dialog.playlist && (
-        <CoverDialog playlist={dialog.playlist} blobReady={blobReady}
+        <CoverDialog playlist={dialog.playlist} storageReady={storageReady}
           onClose={() => setDialog(null)}
           onSave={(cover) => saveCover(dialog.playlist!.id, cover)} />
       )}

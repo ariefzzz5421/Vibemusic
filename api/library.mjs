@@ -1,34 +1,45 @@
-import { del } from '@vercel/blob';
-import { authed, blobReady, body, json, readMeta, writeMeta } from './_lib.mjs';
+import { authed, body, json } from './_lib.mjs';
+import { deleteObject, keyFromTrack, publicObjectUrl, r2Ready, readLibrary, writeMeta } from './_r2.mjs';
 import { findArtwork } from './_artwork.mjs';
 
-// GET  -> { blobReady, tracks (uploads), playlists }
+// GET  -> { storageReady, r2Ready, tracks (R2 VibeMusic/), playlists }
 // POST { action, ... } -> playlist create/rename/delete/add/remove,
-//        track register (after Blob client upload) / delete.
+//        track register (after direct R2 upload) / delete.
 export default async function handler(req, res) {
   if (!authed(req)) return json(res, 401, { error: 'PIN required' });
   if (req.method === 'GET') {
-    const meta = await readMeta();
-    return json(res, 200, { blobReady: blobReady(), ...meta });
+    try {
+      const meta = await readLibrary();
+      return json(res, 200, { storageReady: r2Ready(), r2Ready: r2Ready(), ...meta });
+    } catch (error) {
+      return json(res, 503, { storageReady: false, r2Ready: false, tracks: [], playlists: [], error: error.message || 'Cloudflare R2 belum bisa dibaca.' });
+    }
   }
   if (req.method !== 'POST') return json(res, 405, { error: 'Method not allowed' });
-  if (!blobReady()) return json(res, 503, { error: 'Blob storage belum terhubung. Buat Blob store di Vercel dashboard lalu redeploy.' });
+  if (!r2Ready()) return json(res, 503, { error: 'Cloudflare R2 belum terhubung. Periksa env R2 di Vercel lalu redeploy.' });
   const b = await body(req);
-  const meta = await readMeta();
+  const meta = await readLibrary();
   const now = new Date().toISOString();
   switch (b.action) {
     case 'track:add': {
+      const key = String(b.key || '').replace(/^\/+/, '');
+      if (!key.startsWith('VibeMusic/') || !/\.(mp3|m4a)$/i.test(key)) {
+        return json(res, 400, { error: 'File upload harus MP3/M4A di prefix VibeMusic/.' });
+      }
+      const existing = meta.tracks.find((x) => x.key === key);
       const track = {
-        id: 'up_' + Date.now().toString(36),
-        title: String(b.title || 'Untitled').slice(0, 200),
-        artist: String(b.artist || 'Unknown artist').slice(0, 200),
-        audio_url: String(b.url), artwork_url: b.artworkUrl || null,
-        created_at: now, folder: 'Uploads',
+        ...(existing || {}),
+        id: existing?.id || 'up_' + Date.now().toString(36),
+        key,
+        title: String(b.title || existing?.title || 'Untitled').slice(0, 200),
+        artist: String(b.artist || existing?.artist || 'Unknown artist').slice(0, 200),
+        audio_url: publicObjectUrl(key), artwork_url: b.artworkUrl || existing?.artwork_url || null,
+        created_at: existing?.created_at || now, folder: existing?.folder || 'My Music',
       };
       if (!track.artwork_url) {
         try { const r = await findArtwork(track); if (r) { track.artwork_url = r.artwork_url; if (r.album) track.album = r.album; } } catch {}
       }
-      meta.tracks.unshift(track);
+      meta.tracks = [track, ...meta.tracks.filter((x) => x.id !== track.id && x.key !== key)];
       await writeMeta(meta);
       return json(res, 200, { track, ...meta });
     }
@@ -37,7 +48,7 @@ export default async function handler(req, res) {
       meta.tracks = meta.tracks.filter((x) => x.id !== b.id);
       meta.playlists.forEach((p) => { p.track_ids = p.track_ids.filter((id) => id !== b.id); });
       await writeMeta(meta);
-      if (t?.audio_url) { try { await del(t.audio_url); } catch {} }
+      const key = keyFromTrack(t); if (key) { try { await deleteObject(key); } catch {} }
       return json(res, 200, meta);
     }
     case 'playlist:create': {

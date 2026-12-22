@@ -1,5 +1,4 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
-import { list, put } from '@vercel/blob';
 
 // PIN: env MUSIC_PIN overrides. Fallback is a salted hash of the owner's
 // chosen PIN (never stored in plaintext in the repo).
@@ -25,24 +24,6 @@ export function authed(req) {
   if (!exp || Number(exp) < Date.now()) return false;
   const expect = createHmac('sha256', secret()).update(exp).digest('hex');
   return sig === expect;
-}
-export const blobReady = () => Boolean(process.env.BLOB_READ_WRITE_TOKEN);
-
-const META = 'vibe-music/library.json';
-export async function readMeta() {
-  if (!blobReady()) return { tracks: [], playlists: [] };
-  const { blobs } = await list({ prefix: META, limit: 1 });
-  if (!blobs.length) return { tracks: [], playlists: [] };
-  const r = await fetch(blobs[0].url, { cache: 'no-store' });
-  if (!r.ok) return { tracks: [], playlists: [] };
-  const d = await r.json();
-  return { ...d, tracks: d.tracks || [], playlists: d.playlists || [] };
-}
-export async function writeMeta(meta) {
-  await put(META, JSON.stringify(meta), {
-    access: 'public', contentType: 'application/json',
-    addRandomSuffix: false, allowOverwrite: true, cacheControlMaxAge: 0,
-  });
 }
 export const json = (res, status, body) => {
   res.statusCode = status;
