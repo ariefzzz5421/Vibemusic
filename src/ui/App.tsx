@@ -6,7 +6,12 @@ type Track = { id: string; key?: string; title: string; artist: string; audio_ur
 type CoverChoice = { kind: 'icon'; icon: string; hue: number } | { kind: 'image'; url: string };
 type Playlist = { id: string; name: string; created_at: string; is_default: number; is_album?: number; track_ids: string[]; track_count?: number; cover?: CoverChoice | null };
 const stamp = (s: number) => Number.isFinite(s) && s > 0 ? `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}` : '0:00';
-const audioErrorMessage = (code?: number) => code === 1 ? 'Pemutaran dibatalkan.' : code === 2 ? 'Koneksi audio terputus. Coba lagi.' : code === 3 ? 'Format audio tidak bisa didekode browser ini.' : code === 4 ? 'Sumber audio tidak didukung atau tidak ditemukan di R2.' : 'Audio gagal diputar. Coba Refresh Library lalu putar lagi.';
+const audioErrorMessage = (code?: number) => code === 1 ? 'Pemutaran dibatalkan.' : code === 2 ? 'Koneksi audio terputus. Coba lagi.' : code === 3 ? 'Format audio tidak bisa didekode browser ini.' : code === 4 ? 'Sumber audio tidak didukung atau tidak ditemukan di R2.' : 'Audio gagal diputar. Coba refresh library di halaman Playlists lalu putar lagi.';
+
+/* Wave Bars loader: five bars bouncing in a wave, no fake percentage. */
+export function WaveBars({ label = 'Memuat' }: { label?: string }) {
+  return <span className="wave-bars" role="status" aria-label={label}><i /><i /><i /><i /><i /></span>;
+}
 const initials = (s: string) => s.split(/\s+/).map((x) => x[0]).join('').slice(0, 2).toUpperCase();
 const hue = (s: string) => [...s].reduce((a, c) => a + c.charCodeAt(0) * 7, 0) % 360;
 
@@ -190,7 +195,7 @@ export default function App() {
   useEffect(() => { if (authed) load().catch((e) => setError(e.message)); }, [authed, load]);
   const refreshLibrary = async () => {
     setRefreshing(true); setError('');
-    try { await load(true); flash('Library diperbarui dari Cloudflare R2.'); }
+    try { await load(true); }
     catch (e) { setError((e as Error).message); }
     finally { setRefreshing(false); }
   };
@@ -323,7 +328,7 @@ export default function App() {
     finally { setBusy(false); setUploadPct(null); }
   };
 
-  if (authed === null) return <div className="gate"><div className="gate-card"><VibeLogoMark size={44} /><p>Memuat…</p></div></div>;
+  if (authed === null) return <div className="gate"><div className="gate-card"><VibeLogoMark size={44} /><WaveBars /></div></div>;
   if (!authed) return (
     <div className="gate"><div className="gate-card">
       <VibeLogoMark size={52} /><h1>Vibe Music</h1>
@@ -357,8 +362,7 @@ export default function App() {
           <button className={route === '/upload' ? 'on' : ''} onClick={() => nav('/upload')}><Upload size={19} /> Upload</button>
         </nav>
         <div className="side-playlists">
-          <div className="side-head"><span>Playlist & Album</span><button className="icon-btn" title="Refresh Library" disabled={refreshing} onClick={refreshLibrary}><RefreshCw size={16} className={refreshing ? 'spin' : ''} /></button>
-            <button className="icon-btn" title="Buat playlist" onClick={() => { setNameInput(''); setDialog({ kind: 'create' }); }}><FolderPlus size={18} /></button></div>
+          <div className="side-head"><span>Playlist & Album</span><button className="icon-btn" title="Buat playlist" onClick={() => { setNameInput(''); setDialog({ kind: 'create' }); }}><FolderPlus size={18} /></button></div>
           {playlists.map((p) => (
             <button key={p.id} className={`side-pl ${active?.id === p.id && route === '/' ? 'on' : ''}`} onClick={() => { setActiveId(p.id); nav('/'); }}>
               {p.is_album ? <Disc3 size={17} /> : <ListMusic size={17} />}<span>{p.name}</span><small>{p.is_default ? tracks.length : p.track_count ?? p.track_ids.length}</small>
@@ -390,7 +394,7 @@ export default function App() {
           </section>
         ) : route === '/playlists' ? (
           <section className="page">
-            <div className="page-head"><h1>Playlists & Albums</h1><button className="btn-ghost" disabled={refreshing} onClick={refreshLibrary}><RefreshCw size={16} className={refreshing ? 'spin' : ''} /> Refresh Library</button>
+            <div className="page-head"><h1>Playlists & Albums</h1><button className="btn-ghost refresh-btn" aria-label="Refresh library" title="Refresh library" disabled={refreshing} onClick={refreshLibrary}>{refreshing ? <WaveBars label="Memperbarui library" /> : <RefreshCw size={16} />}</button>
               <button className="btn-primary" onClick={() => { setNameInput(''); setDialog({ kind: 'create' }); }}><FolderPlus size={17} /> Playlist baru</button></div>
             <div className="pl-grid">
               {playlists.map((p) => (
@@ -433,7 +437,7 @@ export default function App() {
               <PlaylistCover playlist={active} size={150} radius={14} />
               <div><small>{active?.is_album ? 'ALBUM' : 'PLAYLIST'}</small><h1>{query ? `Hasil "${query}"` : active?.name || 'My Music'}</h1>
                 <p>{visible.length} lagu · library pribadi kamu</p>
-                <button className="btn-primary" disabled={!visible.length} onClick={() => visible[0] && playTrack(visible[0])}><Play size={17} /> Putar</button> <button className="btn-ghost" disabled={refreshing} onClick={refreshLibrary}><RefreshCw size={15} className={refreshing ? 'spin' : ''} /> Refresh Library</button>
+                <button className="btn-primary" disabled={!visible.length} onClick={() => visible[0] && playTrack(visible[0])}><Play size={17} /> Putar</button>
               </div>
             </div>
             <div className="rows">
