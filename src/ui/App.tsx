@@ -1,11 +1,12 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AudioLines, Check, ChevronDown, Crown, Disc3, Drum, Flame, FolderPlus, Guitar, Headphones, Heart, Home, ImagePlus, Library, ListMusic, ListOrdered, Lock, LogOut, Mic, Moon, Music2, Palette, Pause, Pencil, Piano, Play, Plus, Radio, Repeat, Repeat1, Search, Shuffle, SkipBack, SkipForward, Sparkles, Star, Sun, Trash2, Upload, Volume2, VolumeX, Waves, X, Zap } from 'lucide-react';
+import { AudioLines, Check, ChevronDown, Crown, Disc3, Drum, Flame, FolderPlus, Guitar, Headphones, Heart, Home, ImagePlus, Library, ListMusic, ListOrdered, Lock, LogOut, Mic, Moon, Music2, Palette, Pause, Pencil, Piano, Play, Plus, Radio, Repeat, Repeat1, Search, Shuffle, SkipBack, SkipForward, Sparkles, Star, Sun, Trash2, Upload, RefreshCw, Volume2, VolumeX, Waves, X, Zap } from 'lucide-react';
 import VibeLogoMark from './VibeLogoMark';
 
 type Track = { id: string; key?: string; title: string; artist: string; audio_url: string; artwork_url: string | null; album?: string | null; created_at: string; folder: string; size?: number | null };
 type CoverChoice = { kind: 'icon'; icon: string; hue: number } | { kind: 'image'; url: string };
-type Playlist = { id: string; name: string; created_at: string; is_default: number; track_ids: string[]; cover?: CoverChoice | null };
-const stamp = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+type Playlist = { id: string; name: string; created_at: string; is_default: number; is_album?: number; track_ids: string[]; track_count?: number; cover?: CoverChoice | null };
+const stamp = (s: number) => Number.isFinite(s) && s > 0 ? `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}` : '0:00';
+const audioErrorMessage = (code?: number) => code === 1 ? 'Pemutaran dibatalkan.' : code === 2 ? 'Koneksi audio terputus. Coba lagi.' : code === 3 ? 'Format audio tidak bisa didekode browser ini.' : code === 4 ? 'Sumber audio tidak didukung atau tidak ditemukan di R2.' : 'Audio gagal diputar. Coba Refresh Library lalu putar lagi.';
 const initials = (s: string) => s.split(/\s+/).map((x) => x[0]).join('').slice(0, 2).toUpperCase();
 const hue = (s: string) => [...s].reduce((a, c) => a + c.charCodeAt(0) * 7, 0) % 360;
 
@@ -104,11 +105,12 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 async function uploadToR2(file: File, kind: 'audio' | 'cover', onProgress?: (pct: number) => void) {
-  const signed = await api<{ uploadUrl: string; key: string; url: string }>('/api/upload', {
+  const fallbackType = file.name.toLowerCase().endsWith('.m4a') ? 'audio/mp4' : file.name.toLowerCase().endsWith('.wav') ? 'audio/wav' : file.name.toLowerCase().endsWith('.png') ? 'image/png' : file.name.toLowerCase().endsWith('.webp') ? 'image/webp' : file.name.toLowerCase().match(/\.jpe?g$/) ? 'image/jpeg' : 'audio/mpeg';
+  const signed = await api<{ uploadUrl: string; key: string; url: string; contentType?: string }>('/api/upload', {
     method: 'POST',
     body: JSON.stringify({
       filename: file.name,
-      contentType: file.type || (file.name.toLowerCase().endsWith('.m4a') ? 'audio/x-m4a' : 'audio/mpeg'),
+      contentType: file.type || fallbackType,
       size: file.size,
       kind,
     }),
@@ -116,7 +118,7 @@ async function uploadToR2(file: File, kind: 'audio' | 'cover', onProgress?: (pct
   await new Promise<void>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('PUT', signed.uploadUrl);
-    xhr.setRequestHeader('content-type', file.type || (file.name.toLowerCase().endsWith('.m4a') ? 'audio/x-m4a' : 'audio/mpeg'));
+    xhr.setRequestHeader('content-type', signed.contentType || fallbackType);
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable) onProgress?.(Math.round((event.loaded / event.total) * 100));
     };
@@ -151,9 +153,10 @@ export default function App() {
   useEffect(() => { const f = () => setRoute(location.pathname); addEventListener('popstate', f); return () => removeEventListener('popstate', f); }, []);
   useEffect(() => { api<{ authed: boolean }>('/api/auth').then((d) => setAuthed(d.authed)).catch(() => setAuthed(false)); }, []);
 
-  const load = useCallback(async () => {
+  const [refreshing, setRefreshing] = useState(false);
+  const load = useCallback(async (refresh = false) => {
     const [lib, staticTracks, staticPlaylists] = await Promise.all([
-      api<{ storageReady: boolean; r2Ready: boolean; tracks: Track[]; playlists: Playlist[]; defaultCover?: CoverChoice }>('/api/library'),
+      api<{ storageReady: boolean; r2Ready: boolean; tracks: Track[]; playlists: Playlist[]; albums?: Playlist[]; defaultCover?: CoverChoice }>(`/api/library${refresh ? '?refresh=1' : ''}`),
       fetch('/static-tracks.json').then((r) => r.ok ? r.json() : []).catch(() => []),
       fetch('/static-playlists.json').then((r) => r.ok ? r.json() : []).catch(() => []),
     ]);
@@ -180,11 +183,17 @@ export default function App() {
           if (result.matched.length) matchedAny = true;
           if (!result.remaining || !result.matched.length) break;
         }
-        if (matchedAny) await load();
+        if (matchedAny) await load(true);
       })();
     }
   }, []);
   useEffect(() => { if (authed) load().catch((e) => setError(e.message)); }, [authed, load]);
+  const refreshLibrary = async () => {
+    setRefreshing(true); setError('');
+    try { await load(true); flash('Library diperbarui dari Cloudflare R2.'); }
+    catch (e) { setError((e as Error).message); }
+    finally { setRefreshing(false); }
+  };
 
   const act = async (payload: object) => {
     const d = await api<{ tracks: Track[]; playlists: Playlist[]; playlist?: Playlist }>('/api/library', { method: 'POST', body: JSON.stringify(payload) });
@@ -266,13 +275,20 @@ export default function App() {
   const playTrack = (t: Track, openRoom = false) => {
     if (openRoom) setNowOpen(true);
     if (current?.id === t.id) { if (!openRoom) toggle(); return; }
-    setCurrent(t); setPosition(0);
-    requestAnimationFrame(() => { audio.current?.play().then(() => setPlaying(true)).catch(() => {}); });
+    setCurrent(t); setPosition(0); setDuration(0); setError('');
+    requestAnimationFrame(() => {
+      const el = audio.current; if (!el) return;
+      el.load();
+      el.play().then(() => setPlaying(true)).catch(() => {
+        setPlaying(false);
+        if (el.error) setError(audioErrorMessage(el.error.code));
+      });
+    });
   };
   const toggle = () => {
     if (!audio.current || !current) return;
     if (playing) { audio.current.pause(); setPlaying(false); }
-    else audio.current.play().then(() => setPlaying(true)).catch(() => {});
+    else { const el = audio.current; if (!el.src) el.load(); el.play().then(() => setPlaying(true)).catch(() => { setPlaying(false); if (el.error) setError(audioErrorMessage(el.error.code)); }); }
   };
   const step = (dir: 1 | -1) => {
     if (!visible.length) return;
@@ -282,7 +298,7 @@ export default function App() {
     if (next) playTrack(next);
   };
   const onEnded = () => {
-    if (repeat === 'one' && audio.current) { audio.current.currentTime = 0; audio.current.play(); return; }
+    if (repeat === 'one' && audio.current) { audio.current.currentTime = 0; audio.current.play().catch(() => setPlaying(false)); return; }
     const i = visible.findIndex((t) => t.id === current?.id);
     if (repeat === 'off' && i === visible.length - 1 && !shuffle) { setPlaying(false); return; }
     step(1);
@@ -297,7 +313,7 @@ export default function App() {
     setBusy(true); setError('');
     try {
       for (const f of files) {
-        const clean = f.name.replace(/\.[^.]+$/, '').replace(/[_]+/g, ' ').trim();
+        const clean = f.name.replace(/\.[^.]+$/, '').replace(/[_]+/g, ' ').trim().replace(/^\d{1,3}\s*(?:[-–—._)]\s*)+/, '').trim();
         const parts = clean.split(/\s+-\s+/, 2);
         const uploaded = await uploadToR2(f, 'audio', setUploadPct);
         await act({ action: 'track:add', key: uploaded.key, url: uploaded.url, title: parts.length > 1 ? parts[1] : clean, artist: parts.length > 1 ? parts[0] : 'Unknown artist' });
@@ -341,11 +357,11 @@ export default function App() {
           <button className={route === '/upload' ? 'on' : ''} onClick={() => nav('/upload')}><Upload size={19} /> Upload</button>
         </nav>
         <div className="side-playlists">
-          <div className="side-head"><span>Playlist kamu</span>
+          <div className="side-head"><span>Playlist & Album</span><button className="icon-btn" title="Refresh Library" disabled={refreshing} onClick={refreshLibrary}><RefreshCw size={16} className={refreshing ? 'spin' : ''} /></button>
             <button className="icon-btn" title="Buat playlist" onClick={() => { setNameInput(''); setDialog({ kind: 'create' }); }}><FolderPlus size={18} /></button></div>
           {playlists.map((p) => (
             <button key={p.id} className={`side-pl ${active?.id === p.id && route === '/' ? 'on' : ''}`} onClick={() => { setActiveId(p.id); nav('/'); }}>
-              <ListMusic size={17} /><span>{p.name}</span><small>{p.is_default ? tracks.length : p.track_ids.length}</small>
+              {p.is_album ? <Disc3 size={17} /> : <ListMusic size={17} />}<span>{p.name}</span><small>{p.is_default ? tracks.length : p.track_count ?? p.track_ids.length}</small>
             </button>
           ))}
         </div>
@@ -359,36 +375,36 @@ export default function App() {
         {route === '/upload' ? (
           <section className="page">
             <h1>Upload musik</h1>
-            <p className="sub">File MP3/M4A tersimpan di Cloudflare R2 folder VibeMusic/ dan otomatis terdeteksi di library — langsung bisa diputar, tanpa redeploy.</p>
+            <p className="sub">File MP3/M4A/WAV tersimpan di Cloudflare R2 folder VibeMusic/ dan otomatis terdeteksi di library — langsung bisa diputar, tanpa redeploy.</p>
             <div className="drop" onClick={() => fileRef.current?.click()} onDragOver={(e) => e.preventDefault()}
               onDrop={(e) => { e.preventDefault(); setFiles([...e.dataTransfer.files].filter((f) => f.type.startsWith('audio'))); }}>
               <Upload size={34} />
               <strong>{files.length ? `${files.length} file dipilih` : 'Ketuk atau jatuhkan file audio'}</strong>
-              <span>MP3 · M4A — maks 100 MB/file</span>
+              <span>MP3 · M4A · WAV — maks 100 MB/file</span>
               {files.map((f) => <span key={f.name} className="file-chip"><Music2 size={14} /> {f.name}</span>)}
             </div>
-            <input ref={fileRef} type="file" accept=".mp3,.m4a,audio/mpeg,audio/mp4,audio/x-m4a" multiple hidden onChange={(e) => setFiles([...(e.target.files || [])])} />
+            <input ref={fileRef} type="file" accept=".mp3,.m4a,.wav,audio/mpeg,audio/mp4,audio/x-m4a,audio/wav" multiple hidden onChange={(e) => setFiles([...(e.target.files || [])])} />
             {uploadPct !== null && <div className="progress"><div style={{ width: `${uploadPct}%` }} /><span>{uploadPct}%</span></div>}
             <button className="btn-primary big" disabled={!files.length || busy || !storageReady} onClick={doUpload}>{busy ? 'Mengunggah…' : 'Upload ke library'}</button>
             {!storageReady && <p className="sub">Cloudflare R2 belum terhubung — selesaikan setup env di banner atas dulu.</p>}
           </section>
         ) : route === '/playlists' ? (
           <section className="page">
-            <div className="page-head"><h1>Playlists</h1>
+            <div className="page-head"><h1>Playlists & Albums</h1><button className="btn-ghost" disabled={refreshing} onClick={refreshLibrary}><RefreshCw size={16} className={refreshing ? 'spin' : ''} /> Refresh Library</button>
               <button className="btn-primary" onClick={() => { setNameInput(''); setDialog({ kind: 'create' }); }}><FolderPlus size={17} /> Playlist baru</button></div>
             <div className="pl-grid">
               {playlists.map((p) => (
                 <div key={p.id} className="pl-card">
-                  <button className="pl-cover-btn" title="Ganti cover" onClick={() => setDialog({ kind: 'cover', playlist: p })}>
+                  <button className="pl-cover-btn" title={p.is_album ? p.name : 'Ganti cover'} onClick={() => p.is_album ? (setActiveId(p.id), nav('/')) : setDialog({ kind: 'cover', playlist: p })}>
                     <PlaylistCover playlist={p} />
-                    <span className="pl-cover-edit"><Palette size={15} /></span>
+                    {!p.is_album && <span className="pl-cover-edit"><Palette size={15} /></span>}
                   </button>
                   <strong className="pl-name">{p.name}</strong>
-                  <span className="pl-count">{p.is_default ? tracks.length : p.track_ids.length} lagu</span>
+                  <span className="pl-count">{p.is_album ? 'Album · ' : ''}{p.is_default ? tracks.length : p.track_count ?? p.track_ids.length} lagu</span>
                   <div className="pl-actions">
                     <button className="btn-ghost" onClick={() => { setActiveId(p.id); nav('/'); }}><Play size={15} /> Buka</button>
-                    <button className="icon-btn" title="Cover" onClick={() => setDialog({ kind: 'cover', playlist: p })}><Palette size={16} /></button>
-                    {!p.is_default && <>
+                    {!p.is_album && <button className="icon-btn" title="Cover" onClick={() => setDialog({ kind: 'cover', playlist: p })}><Palette size={16} /></button>}
+                    {!p.is_default && !p.is_album && <>
                       <button className="icon-btn" title="Ganti nama" onClick={() => { setNameInput(p.name); setDialog({ kind: 'rename', playlist: p }); }}><Pencil size={16} /></button>
                       <button className="icon-btn danger" title="Hapus playlist" onClick={() => { if (confirm(`Hapus playlist "${p.name}"?`)) deletePlaylist(p); }}><Trash2 size={16} /></button>
                     </>}
@@ -415,9 +431,9 @@ export default function App() {
             </div>
             <div className="hero">
               <PlaylistCover playlist={active} size={150} radius={14} />
-              <div><small>PLAYLIST</small><h1>{query ? `Hasil "${query}"` : active?.name || 'My Music'}</h1>
+              <div><small>{active?.is_album ? 'ALBUM' : 'PLAYLIST'}</small><h1>{query ? `Hasil "${query}"` : active?.name || 'My Music'}</h1>
                 <p>{visible.length} lagu · library pribadi kamu</p>
-                <button className="btn-primary" disabled={!visible.length} onClick={() => visible[0] && playTrack(visible[0])}><Play size={17} /> Putar</button>
+                <button className="btn-primary" disabled={!visible.length} onClick={() => visible[0] && playTrack(visible[0])}><Play size={17} /> Putar</button> <button className="btn-ghost" disabled={refreshing} onClick={refreshLibrary}><RefreshCw size={15} className={refreshing ? 'spin' : ''} /> Refresh Library</button>
               </div>
             </div>
             <div className="rows">
@@ -460,9 +476,11 @@ export default function App() {
           <button className="icon-btn" onClick={() => setVolume(volume ? 0 : 0.8)}>{volume ? <Volume2 size={18} /> : <VolumeX size={18} />}</button>
           <input type="range" min={0} max={1} step={0.01} value={volume} onChange={(e) => setVolume(Number(e.target.value))} />
         </div>
-        <audio ref={audio} src={current?.audio_url} preload="metadata"
+        <audio ref={audio} src={current?.audio_url} preload="metadata" playsInline
           onTimeUpdate={(e) => { const s = Math.floor(e.currentTarget.currentTime); setPosition((p) => Math.floor(p) === s ? p : e.currentTarget.currentTime); }}
-          onLoadedMetadata={(e) => { setDuration(e.currentTarget.duration || 0); e.currentTarget.volume = volume; }}
+          onLoadedMetadata={(e) => { setDuration(Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : 0); e.currentTarget.volume = volume; }}
+          onDurationChange={(e) => setDuration(Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : 0)}
+          onError={(e) => { if (current) { setPlaying(false); setError(audioErrorMessage(e.currentTarget.error?.code)); } }}
           onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={onEnded} />
       </footer>
 
@@ -522,14 +540,14 @@ export default function App() {
           <div className="dialog" onClick={(e) => e.stopPropagation()}>
             {dialog.kind === 'add' ? <>
               <h2>Tambah ke playlist</h2>
-              {playlists.filter((p) => !p.is_default).map((p) => {
+              {playlists.filter((p) => !p.is_default && !p.is_album).map((p) => {
                 const has = p.track_ids.includes(dialog.track!.id);
                 return <button key={p.id} className="dialog-pl" onClick={() => {
                   toggleTrack(p, dialog.track!.id, has);
                   setDialog(null);
                 }}><ListMusic size={17} /><span>{p.name}</span>{has && <Check size={16} className="eq" />}</button>;
               })}
-              {!playlists.some((p) => !p.is_default) && <p className="sub">Belum ada playlist. Buat dulu di halaman Playlists.</p>}
+              {!playlists.some((p) => !p.is_default && !p.is_album) && <p className="sub">Belum ada playlist. Buat dulu di halaman Playlists.</p>}
             </> : <>
               <h2>{dialog.kind === 'create' ? 'Playlist baru' : 'Ganti nama playlist'}</h2>
               <input autoFocus value={nameInput} placeholder="Nama playlist" onChange={(e) => setNameInput(e.target.value)} />

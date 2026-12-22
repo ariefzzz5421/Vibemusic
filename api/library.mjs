@@ -9,7 +9,9 @@ export default async function handler(req, res) {
   if (!authed(req)) return json(res, 401, { error: 'PIN required' });
   if (req.method === 'GET') {
     try {
-      const meta = await readLibrary();
+      const refresh = new URL(req.url || '/', 'http://localhost').searchParams.get('refresh') === '1';
+      const meta = await readLibrary({ refresh });
+      res.setHeader('cache-control', 'private, max-age=15');
       return json(res, 200, { storageReady: r2Ready(), r2Ready: r2Ready(), ...meta });
     } catch (error) {
       return json(res, 503, { storageReady: false, r2Ready: false, tracks: [], playlists: [], error: error.message || 'Cloudflare R2 belum bisa dibaca.' });
@@ -23,8 +25,8 @@ export default async function handler(req, res) {
   switch (b.action) {
     case 'track:add': {
       const key = String(b.key || '').replace(/^\/+/, '');
-      if (!key.startsWith('VibeMusic/') || !/\.(mp3|m4a)$/i.test(key)) {
-        return json(res, 400, { error: 'File upload harus MP3/M4A di prefix VibeMusic/.' });
+      if (!key.startsWith('VibeMusic/') || !/\.(mp3|m4a|wav)$/i.test(key)) {
+        return json(res, 400, { error: 'File upload harus MP3/M4A/WAV di prefix VibeMusic/.' });
       }
       const existing = meta.tracks.find((x) => x.key === key);
       const track = {

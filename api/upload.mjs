@@ -1,8 +1,8 @@
 import { authed, body, json } from './_lib.mjs';
-import { MUSIC_PREFIX, presignUpload, publicObjectUrl, r2Ready } from './_r2.mjs';
+import { contentTypeForKey, MUSIC_PREFIX, presignUpload, publicObjectUrl, r2Ready } from './_r2.mjs';
 
 const AUDIO_TYPES = new Set([
-  'audio/mpeg', 'audio/mp3', 'audio/mp4', 'audio/x-m4a',
+  'audio/mpeg', 'audio/mp3', 'audio/mp4', 'audio/x-m4a', 'audio/wav', 'audio/x-wav', 'audio/wave',
 ]);
 const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
 
@@ -25,18 +25,19 @@ export default async function handler(req, res) {
   try {
     const b = await body(req);
     const filename = safeFilename(b.filename);
-    const contentType = String(b.contentType || 'application/octet-stream').toLowerCase();
+    const requestedType = String(b.contentType || 'application/octet-stream').toLowerCase();
+    const contentType = contentTypeForKey(filename, requestedType);
     const size = Number(b.size) || 0;
     const kind = b.kind === 'cover' ? 'cover' : 'audio';
 
     if (!filename) return json(res, 400, { error: 'Nama file kosong.' });
     if (kind === 'audio') {
-      if (!/\.(mp3|m4a)$/i.test(filename) || !AUDIO_TYPES.has(contentType)) {
-        return json(res, 400, { error: 'Upload lagu hanya menerima MP3 atau M4A.' });
+      if (!/\.(mp3|m4a|wav)$/i.test(filename) || !(AUDIO_TYPES.has(requestedType) || AUDIO_TYPES.has(contentType))) {
+        return json(res, 400, { error: 'Upload lagu hanya menerima MP3, M4A, atau WAV.' });
       }
       if (size > 100 * 1024 * 1024) return json(res, 400, { error: 'File maks 100 MB.' });
     } else {
-      if (!IMAGE_TYPES.has(contentType)) return json(res, 400, { error: 'Cover harus gambar JPEG, PNG, WebP, atau GIF.' });
+      if (!(IMAGE_TYPES.has(requestedType) || IMAGE_TYPES.has(contentType))) return json(res, 400, { error: 'Cover harus gambar JPEG, PNG, WebP, atau GIF.' });
       if (size > 10 * 1024 * 1024) return json(res, 400, { error: 'Gambar maks 10 MB.' });
     }
 
@@ -44,7 +45,7 @@ export default async function handler(req, res) {
       ? `${MUSIC_PREFIX}covers/${filename}`
       : `${MUSIC_PREFIX}${filename}`;
     const uploadUrl = await presignUpload({ key, contentType });
-    return json(res, 200, { uploadUrl, key, url: publicObjectUrl(key) });
+    return json(res, 200, { uploadUrl, key, url: publicObjectUrl(key), contentType });
   } catch (error) {
     return json(res, 400, { error: error.message || 'Upload gagal disiapkan.' });
   }

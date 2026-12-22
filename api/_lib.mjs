@@ -28,7 +28,7 @@ export function authed(req) {
 export const json = (res, status, body) => {
   res.statusCode = status;
   res.setHeader('content-type', 'application/json');
-  res.setHeader('cache-control', 'no-store');
+  if (!res.getHeader?.('cache-control')) res.setHeader('cache-control', 'no-store');
   res.end(JSON.stringify(body));
 };
 export async function body(req) {

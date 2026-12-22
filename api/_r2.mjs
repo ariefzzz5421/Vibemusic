@@ -12,7 +12,10 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 // the browser receives public object URLs and short-lived presigned PUT URLs.
 export const MUSIC_PREFIX = 'VibeMusic/';
 const META_KEY = 'vibe-music/library.json';
-const AUDIO_EXT = /\.(mp3|m4a)$/i;
+const AUDIO_EXT = /\.(mp3|m4a|wav)$/i;
+const COVER_EXT = /\.(jpe?g|png|webp)$/i;
+const CONTENT_TYPES = { mp3:'audio/mpeg', m4a:'audio/mp4', wav:'audio/wav', jpg:'image/jpeg', jpeg:'image/jpeg', png:'image/png', webp:'image/webp' };
+export const contentTypeForKey = (key, fallback='application/octet-stream') => CONTENT_TYPES[String(key).split('.').at(-1)?.toLowerCase()] || fallback;
 
 const accountId = () => process.env.R2_ACCOUNT_ID || '';
 const accessKeyId = () => process.env.R2_ACCESS_KEY_ID || '';
@@ -42,7 +45,8 @@ export function r2Client() {
   return client;
 }
 
-export const publicObjectUrl = (key) => `${r2PublicUrl()}/${encodeURI(key)}`;
+export const buildPublicAudioUrl = (key) => `${r2PublicUrl().replace(/\/+$/, '')}/${String(key).replace(/^\/+/, '').split('/').map(encodeURIComponent).join('/')}`;
+export const publicObjectUrl = buildPublicAudioUrl;
 
 export async function listObjects(prefix) {
   const objects = [];
@@ -65,12 +69,12 @@ const normalize = (value) => String(value || '')
 
 export function parseAudioFilename(key) {
   const filename = key.split('/').filter(Boolean).at(-1) || key;
-  const clean = filename.replace(AUDIO_EXT, '').replace(/[_]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const clean = filename.replace(AUDIO_EXT, '').replace(/[_]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/^\d{1,3}\s*(?:[-–—._)]\s*)+/, '').trim();
   const separator = clean.indexOf(' - ');
   if (separator > 0) {
     return {
       artist: clean.slice(0, separator).trim() || 'Unknown artist',
-      title: clean.slice(separator + 3).trim() || clean,
+      title: clean.slice(separator + 3).trim().replace(/^\d{1,3}\s*(?:[-–—._)]\s*)+/, '').trim() || clean,
     };
   }
   return { artist: 'Unknown artist', title: clean || 'Untitled' };
@@ -109,29 +113,52 @@ export async function readMeta() {
   }
 }
 
+let libraryCache = null;
 export async function writeMeta(meta) {
+  const persisted = { ...meta, playlists: (meta.playlists || []).filter((p) => !p.is_album && !String(p.id).startsWith('album_')) };
+  delete persisted.albums;
   await r2Client().send(new PutObjectCommand({
     Bucket: r2Bucket(),
     Key: META_KEY,
-    Body: JSON.stringify(meta),
+    Body: JSON.stringify(persisted),
     ContentType: 'application/json',
     CacheControl: 'no-store',
   }));
+  libraryCache = null;
+}
+
+function albumInfoForKey(key) {
+  if (!key.startsWith(MUSIC_PREFIX)) return null;
+  const rel = key.slice(MUSIC_PREFIX.length).split('/').filter(Boolean);
+  if (rel.length < 2 || rel[0].toLowerCase() === 'covers') return null;
+  const nested = rel[0].toLowerCase() === 'albums';
+  if (nested && rel.length < 3) return null;
+  const name = nested ? rel[1] : rel[0];
+  const root = nested ? `${MUSIC_PREFIX}Albums/${name}/` : `${MUSIC_PREFIX}${name}/`;
+  // Preserve actual case of Albums segment from key.
+  const actualRoot = key.split('/').slice(0, nested ? 3 : 2).join('/') + '/';
+  return { name, root: actualRoot || root, dir: key.slice(0, key.lastIndexOf('/') + 1) };
 }
 
 export async function listAudioTracks(meta = { tracks: [] }) {
-  if (!r2Ready()) return [];
-  let objects = (await listObjects(MUSIC_PREFIX))
-    .filter((object) => object.Key && AUDIO_EXT.test(object.Key));
+  if (!r2Ready()) return { tracks: [], albums: [] };
+  let all = await listObjects(MUSIC_PREFIX);
+  let objects = all.filter((object) => object.Key && AUDIO_EXT.test(object.Key));
   if (!objects.length) {
-    // Fallback for a bucket whose songs were uploaded at the root.
-    objects = (await listObjects(''))
-      .filter((object) => object.Key && AUDIO_EXT.test(object.Key));
+    all = await listObjects('');
+    objects = all.filter((object) => object.Key && AUDIO_EXT.test(object.Key));
+  }
+  const coversByDir = new Map();
+  for (const object of all) {
+    if (!object.Key || !COVER_EXT.test(object.Key)) continue;
+    const filename = object.Key.split('/').at(-1).toLowerCase();
+    if (!/^cover\.(jpe?g|png|webp)$/.test(filename)) continue;
+    coversByDir.set(object.Key.slice(0, object.Key.lastIndexOf('/') + 1), buildPublicAudioUrl(object.Key));
   }
 
   const usedMetaIds = new Set();
-  return objects
-    .sort((a, b) => a.Key.localeCompare(b.Key, undefined, { sensitivity: 'base' }))
+  const tracks = objects
+    .sort((a, b) => a.Key.localeCompare(b.Key, undefined, { sensitivity: 'base', numeric: true }))
     .map((object) => {
       const key = object.Key;
       const parsed = parseAudioFilename(key);
@@ -139,34 +166,73 @@ export async function listAudioTracks(meta = { tracks: [] }) {
         (track) => !usedMetaIds.has(track.id) && metaMatch(track, key, parsed),
       );
       if (saved?.id) usedMetaIds.add(saved.id);
-      const parts = key.split('/').filter(Boolean);
-      const folder = parts.length > 2 ? parts.at(-2) : 'My Music';
+      const album = albumInfoForKey(key);
+      const folderCover = album ? (coversByDir.get(album.dir) || coversByDir.get(album.root) || null) : null;
       return {
         id: saved?.id || stableTrackId(key),
         key,
         title: parsed.title,
         artist: parsed.artist,
-        audio_url: publicObjectUrl(key),
-        artwork_url: saved?.artwork_url || null,
-        album: saved?.album || null,
+        audio_url: buildPublicAudioUrl(key),
+        artwork_url: saved?.artwork_url || folderCover || null,
+        album: album?.name || saved?.album || null,
         created_at: saved?.created_at || object.LastModified?.toISOString() || '',
-        folder: saved?.folder && saved.folder !== 'Uploads' ? saved.folder : folder,
+        folder: album?.name || 'My Music',
         size: object.Size || null,
+        _albumRoot: album?.root || null,
+        _folderCover: folderCover,
       };
     });
+
+  const albumMap = new Map();
+  for (const track of tracks) {
+    if (!track._albumRoot) continue;
+    if (!albumMap.has(track._albumRoot)) {
+      albumMap.set(track._albumRoot, {
+        id: `album_${createHash('sha1').update(track._albumRoot).digest('hex').slice(0, 20)}`,
+        name: track.album,
+        folder: track._albumRoot,
+        created_at: track.created_at || '',
+        is_default: 0,
+        is_album: 1,
+        track_ids: [],
+        track_count: 0,
+        cover: null,
+        _folderCover: track._folderCover,
+      });
+    }
+    const album = albumMap.get(track._albumRoot);
+    album.track_ids.push(track.id);
+    album.track_count = album.track_ids.length;
+    if (!album._folderCover && track._folderCover) album._folderCover = track._folderCover;
+  }
+  const albums = [...albumMap.values()]
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true }))
+    .map((album) => {
+      const first = tracks.find((t) => t.id === album.track_ids[0]);
+      const coverUrl = album._folderCover || first?.artwork_url || null;
+      const { _folderCover, ...rest } = album;
+      return { ...rest, cover: coverUrl ? { kind: 'image', url: coverUrl } : null, artwork_url: coverUrl };
+    });
+  for (const track of tracks) { delete track._albumRoot; delete track._folderCover; }
+  return { tracks, albums };
 }
 
-export async function readLibrary() {
+export async function readLibrary({ refresh = false } = {}) {
+  if (!refresh && libraryCache && Date.now() - libraryCache.at < 15_000) return structuredClone(libraryCache.value);
   const meta = await readMeta();
-  const tracks = await listAudioTracks(meta);
-  return { ...meta, tracks, playlists: meta.playlists || [] };
+  const { tracks, albums } = await listAudioTracks(meta);
+  const savedPlaylists = (meta.playlists || []).filter((p) => !p.is_album && !String(p.id).startsWith('album_'));
+  const value = { ...meta, tracks, albums, playlists: [...albums, ...savedPlaylists] };
+  libraryCache = { at: Date.now(), value: structuredClone(value) };
+  return value;
 }
 
 export async function presignUpload({ key, contentType }) {
   const command = new PutObjectCommand({
     Bucket: r2Bucket(),
     Key: key,
-    ContentType: contentType,
+    ContentType: contentTypeForKey(key, contentType),
   });
   return getSignedUrl(r2Client(), command, { expiresIn: 15 * 60 });
 }
@@ -176,7 +242,7 @@ export async function putObject({ key, body, contentType }) {
     Bucket: r2Bucket(),
     Key: key,
     Body: body,
-    ContentType: contentType,
+    ContentType: contentTypeForKey(key, contentType),
   }));
   return { key, url: publicObjectUrl(key) };
 }
