@@ -138,6 +138,7 @@ async function uploadToR2(file: File, kind: 'audio' | 'cover', onProgress?: (pct
 
 export default function App() {
   const [authed, setAuthed] = useState<boolean | null>(null);
+  const [trackCount, setTrackCount] = useState<number | null>(null);
   const [pin, setPin] = useState(''); const [pinErr, setPinErr] = useState('');
   const [route, setRoute] = useState(location.pathname);
   const [tracks, setTracks] = useState<Track[]>([]); const [playlists, setPlaylists] = useState<Playlist[]>([]);
@@ -156,7 +157,7 @@ export default function App() {
 
   const nav = (p: string) => { history.pushState({}, '', p); setRoute(p); };
   useEffect(() => { const f = () => setRoute(location.pathname); addEventListener('popstate', f); return () => removeEventListener('popstate', f); }, []);
-  useEffect(() => { api<{ authed: boolean }>('/api/auth').then((d) => setAuthed(d.authed)).catch(() => setAuthed(false)); }, []);
+  useEffect(() => { api<{ authed: boolean; trackCount?: number | null }>('/api/auth').then((d) => { setAuthed(d.authed); if (typeof d.trackCount === 'number') setTrackCount(d.trackCount); }).catch(() => setAuthed(false)); }, []);
 
   const [refreshing, setRefreshing] = useState(false);
   const load = useCallback(async (refresh = false) => {
@@ -281,14 +282,29 @@ export default function App() {
     if (openRoom) setNowOpen(true);
     if (current?.id === t.id) { if (!openRoom) toggle(); return; }
     setCurrent(t); setPosition(0); setDuration(0); setError('');
-    requestAnimationFrame(() => {
-      const el = audio.current; if (!el) return;
-      el.load();
-      el.play().then(() => setPlaying(true)).catch(() => {
-        setPlaying(false);
-        if (el.error) setError(audioErrorMessage(el.error.code));
-      });
+    // Android Chrome: play() must run synchronously inside the tap gesture
+    // and src must already point at the new track. Deferring to rAF after a
+    // React state update loses the gesture (NotAllowedError) and can load
+    // the previous/empty src before React re-renders.
+    const el = audio.current; if (!el) return;
+    if (el.src !== t.audio_url) { el.src = t.audio_url; el.load(); }
+    el.play().then(() => setPlaying(true)).catch((err: DOMException) => {
+      // One retry once the browser says it can play (slow R2 first byte).
+      if (err?.name === 'NotSupportedError' || err?.name === 'AbortError') {
+        const retry = () => { el.removeEventListener('canplay', retry); el.play().then(() => setPlaying(true)).catch(() => setPlaying(false)); };
+        el.addEventListener('canplay', retry);
+        setTimeout(() => el.removeEventListener('canplay', retry), 15000);
+        return;
+      }
+      setPlaying(false);
+      if (el.error) setError(audioErrorMessage(el.error.code));
     });
+    if ('mediaSession' in navigator) {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: t.title, artist: t.artist, album: t.album || 'Vibe Music',
+        artwork: t.artwork_url ? [{ src: t.artwork_url }] : [],
+      });
+    }
   };
   const toggle = () => {
     if (!audio.current || !current) return;
@@ -308,6 +324,16 @@ export default function App() {
     if (repeat === 'off' && i === visible.length - 1 && !shuffle) { setPlaying(false); return; }
     step(1);
   };
+  useEffect(() => {
+    if (!('mediaSession' in navigator)) return;
+    const ms = navigator.mediaSession;
+    ms.setActionHandler('play', () => toggle());
+    ms.setActionHandler('pause', () => toggle());
+    ms.setActionHandler('nexttrack', () => step(1));
+    ms.setActionHandler('previoustrack', () => step(-1));
+    ms.playbackState = playing ? 'playing' : 'paused';
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playing, current, visible]);
   const submitPin = async () => {
     setPinErr('');
     try { await api('/api/auth', { method: 'POST', body: JSON.stringify({ pin }) }); setAuthed(true); setPin(''); }
@@ -332,7 +358,7 @@ export default function App() {
   if (!authed) return (
     <div className="gate"><div className="gate-card">
       <VibeLogoMark size={52} /><h1>Vibe Music</h1>
-      <p>Library pribadi. Masukkan PIN untuk membuka.</p>
+      <p>{trackCount !== null ? `${trackCount} lagu` : 'Masukkan PIN untuk membuka.'}</p>
       <div className="pin-row"><Lock size={18} />
         <input type="password" inputMode="numeric" autoFocus value={pin} placeholder="PIN"
           onChange={(e) => setPin(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && submitPin()} /></div>
@@ -479,7 +505,7 @@ export default function App() {
           <button className="icon-btn" onClick={() => setVolume(volume ? 0 : 0.8)}>{volume ? <Volume2 size={18} /> : <VolumeX size={18} />}</button>
           <input type="range" min={0} max={1} step={0.01} value={volume} onChange={(e) => setVolume(Number(e.target.value))} />
         </div>
-        <audio ref={audio} src={current?.audio_url} preload="metadata" playsInline
+        <audio ref={audio} src={current?.audio_url} preload="auto" playsInline
           onTimeUpdate={(e) => { const s = Math.floor(e.currentTarget.currentTime); setPosition((p) => Math.floor(p) === s ? p : e.currentTarget.currentTime); }}
           onLoadedMetadata={(e) => { setDuration(Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : 0); e.currentTarget.volume = volume; }}
           onDurationChange={(e) => setDuration(Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : 0)}
