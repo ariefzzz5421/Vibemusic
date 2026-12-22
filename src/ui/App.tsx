@@ -436,7 +436,7 @@ export default function App() {
             <div className="hero">
               <PlaylistCover playlist={active} size={150} radius={14} />
               <div><small>{active?.is_album ? 'ALBUM' : 'PLAYLIST'}</small><h1>{query ? `Hasil "${query}"` : active?.name || 'My Music'}</h1>
-                <p>{visible.length} lagu · library pribadi kamu</p>
+                <p>{visible.length} lagu</p>
                 <button className="btn-primary" disabled={!visible.length} onClick={() => visible[0] && playTrack(visible[0])}><Play size={17} /> Putar</button>
               </div>
             </div>
