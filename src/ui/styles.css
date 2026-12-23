@@ -186,3 +186,22 @@ h1{font-family:'Space Grotesk',sans-serif;margin:0}
 .row-broken{color:#f0a35e;font-style:normal;font-weight:700}
 .now-error{background:#2a1a10;border:1px solid #6b4423;color:#f5c48a;border-radius:12px;padding:10px 12px;font-size:13px;display:flex;gap:8px;align-items:center}
 .build-tag{color:var(--muted);font-size:11px;opacity:.7}
+
+/* Splash held until initial library data (cache or API) is on screen,
+   max 1800ms in App.tsx, then fades out. */
+.app-splash{position:fixed;inset:0;z-index:200;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;background:radial-gradient(60% 50% at 50% 30%,#1d2a10,var(--bg));color:var(--accent);opacity:1;transition:opacity .26s ease}
+.app-splash strong{color:var(--text);font-family:'Space Grotesk',sans-serif;font-size:26px}
+.app-splash.is-leaving{opacity:0;pointer-events:none}
+/* Skeleton placeholders for the initial library load (never the empty
+   state): playlist card + track rows, layout-matched, shimmer only. */
+.skel{border-radius:10px;background:linear-gradient(100deg,var(--panel2) 40%,#262b1e 50%,var(--panel2) 60%);background-size:200% 100%;animation:skel-shimmer 1.3s ease-in-out infinite}
+@keyframes skel-shimmer{from{background-position:120% 0}to{background-position:-80% 0}}
+.skel-hero{width:150px;height:150px;border-radius:14px;flex:none}
+.skel-cover{aspect-ratio:1;border-radius:12px}
+.skel-thumb{width:48px;height:48px;border-radius:8px;flex:none}
+.skel-line{height:14px;width:min(220px,60%);margin:4px 0}
+.skel-line.short{width:min(120px,38%)}
+.hero .skel-line{margin:0 0 14px}
+.skel-row{cursor:default}
+@media(max-width:760px){.skel-hero{width:104px;height:104px}}
+@media(prefers-reduced-motion:reduce){.app-splash{transition:none}.skel{animation:none}}

@@ -5,7 +5,8 @@ import VibeLogoMark from './VibeLogoMark';
 type Track = { id: string; key?: string; title: string; artist: string; audio_url: string; artwork_url: string | null; album?: string | null; created_at: string; folder: string; size?: number | null; broken?: boolean };
 type CoverChoice = { kind: 'icon'; icon: string; hue: number } | { kind: 'image'; url: string };
 type Playlist = { id: string; name: string; created_at: string; is_default: number; is_album?: number; track_ids: string[]; track_count?: number; cover?: CoverChoice | null };
-const BUILD_TAG = 'v2026.12.23b';
+const BUILD_TAG = 'v2026.12.23c';
+const LIBRARY_CACHE_KEY = 'vibemusic_tracks_cache_v1';
 const stamp = (s: number) => Number.isFinite(s) && s > 0 ? `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}` : '0:00';
 const audioErrorMessage = (code?: number) => code === 1 ? 'Pemutaran dibatalkan.' : code === 2 ? 'Koneksi audio terputus. Coba lagi.' : code === 3 ? 'Format audio tidak bisa didekode browser ini.' : code === 4 ? 'Sumber audio tidak didukung atau tidak ditemukan di R2.' : 'Audio gagal diputar. Coba refresh library di halaman Playlists lalu putar lagi.';
 
@@ -143,6 +144,14 @@ export default function App() {
   const [pin, setPin] = useState(''); const [pinErr, setPinErr] = useState('');
   const [route, setRoute] = useState(location.pathname);
   const [tracks, setTracks] = useState<Track[]>([]); const [playlists, setPlaylists] = useState<Playlist[]>([]);
+  // Initial-load guard: the empty state ("0 lagu / Belum ada lagu") may only
+  // render after a real load finished. Until then: splash, then skeleton.
+  const [isLoadingLibrary, setIsLoadingLibrary] = useState(true);
+  const [hasLoaded, setHasLoaded] = useState(false);
+  const hasLoadedRef = useRef(false);
+  const [splashLeaving, setSplashLeaving] = useState(false);
+  const [splashGone, setSplashGone] = useState(false);
+  const splashStartRef = useRef(Date.now());
   const [storageReady, setBlobReady] = useState(true);
   const [activeId, setActiveId] = useState('default'); const [query, setQuery] = useState(''); const [searchFocus, setSearchFocus] = useState(false);
   const [current, setCurrent] = useState<Track | null>(null); const [playing, setPlaying] = useState(false);
@@ -164,6 +173,44 @@ export default function App() {
   const nav = (p: string) => { history.pushState({}, '', p); setRoute(p); };
   useEffect(() => { const f = () => setRoute(location.pathname); addEventListener('popstate', f); return () => removeEventListener('popstate', f); }, []);
   useEffect(() => { api<{ authed: boolean; trackCount?: number | null }>('/api/auth').then((d) => { setAuthed(d.authed); if (typeof d.trackCount === 'number') setTrackCount(d.trackCount); }).catch(() => setAuthed(false)); }, []);
+  // Stale-while-revalidate: paint the last library from localStorage the
+  // moment we mount (read in an effect, never during render, so no
+  // hydration mismatch), then the /api/library fetch below refreshes it in
+  // the background. Cached rows only become visible after the PIN gate
+  // passes, and Kunci clears the cache.
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(LIBRARY_CACHE_KEY);
+      if (!raw) return;
+      const cached = JSON.parse(raw) as { tracks?: Track[]; playlists?: Playlist[]; storageReady?: boolean };
+      if (Array.isArray(cached.tracks) && Array.isArray(cached.playlists)) {
+        setTracks(cached.tracks);
+        setPlaylists(cached.playlists);
+        if (typeof cached.storageReady === 'boolean') setBlobReady(cached.storageReady);
+        hasLoadedRef.current = true;
+        setHasLoaded(true);
+      }
+    } catch { /* corrupt cache: fall through to skeleton + fetch */ }
+  }, []);
+  // Splash sync: hold until initial data is on screen (cache or first API
+  // response) or the PIN gate is the destination, never longer than
+  // 1800ms, then fade out over ~260ms.
+  useEffect(() => {
+    if (splashGone || splashLeaving) return;
+    const ready = authed === false || (authed === true && hasLoaded);
+    const elapsed = Date.now() - splashStartRef.current;
+    if (!ready && elapsed < 1800) {
+      const t = setTimeout(() => setSplashLeaving(true), 1800 - elapsed);
+      return () => clearTimeout(t);
+    }
+    const t = setTimeout(() => setSplashLeaving(true), Math.max(0, 500 - elapsed));
+    return () => clearTimeout(t);
+  }, [authed, hasLoaded, splashGone, splashLeaving]);
+  useEffect(() => {
+    if (!splashLeaving) return;
+    const t = setTimeout(() => setSplashGone(true), 280);
+    return () => clearTimeout(t);
+  }, [splashLeaving]);
   // Stale-tab self-update: a phone tab (or bfcache restore) can keep running
   // an old bundle for days, which looks exactly like "the fix did nothing".
   // Compare the bundle this page loaded with the one index.html points to
@@ -191,21 +238,33 @@ export default function App() {
 
   const [refreshing, setRefreshing] = useState(false);
   const load = useCallback(async (refresh = false) => {
-    const [lib, staticTracks, staticPlaylists] = await Promise.all([
+    if (!hasLoadedRef.current) setIsLoadingLibrary(true);
+    let lib: { storageReady: boolean; r2Ready: boolean; tracks: Track[]; playlists: Playlist[]; albums?: Playlist[]; defaultCover?: CoverChoice };
+    try {
+    const [libRes, staticTracks, staticPlaylists] = await Promise.all([
       api<{ storageReady: boolean; r2Ready: boolean; tracks: Track[]; playlists: Playlist[]; albums?: Playlist[]; defaultCover?: CoverChoice }>(`/api/library${refresh ? '?refresh=1' : ''}`),
       fetch('/static-tracks.json').then((r) => r.ok ? r.json() : []).catch(() => []),
       fetch('/static-playlists.json').then((r) => r.ok ? r.json() : []).catch(() => []),
     ]);
+    lib = libRes;
     setBlobReady(lib.storageReady);
     const uploaded = lib.tracks || [];
     const seen = new Set(uploaded.map((t) => t.id));
-    setTracks([...uploaded, ...(staticTracks as Track[]).filter((t) => !seen.has(t.id))]);
+    const nextTracks = [...uploaded, ...(staticTracks as Track[]).filter((t) => !seen.has(t.id))];
+    setTracks(nextTracks);
     const base: Playlist[] = (staticPlaylists as Playlist[]).length
       ? staticPlaylists : [{ id: 'default', name: 'My Music', created_at: '', is_default: 1, track_ids: [] }];
     if (lib.defaultCover && base[0]) base[0] = { ...base[0], cover: lib.defaultCover };
-    setPlaylists([...base.filter((p) => p.is_default), ...(lib.playlists || [])]);
+    const nextPlaylists = [...base.filter((p) => p.is_default), ...(lib.playlists || [])];
+    setPlaylists(nextPlaylists);
+    hasLoadedRef.current = true;
+    setHasLoaded(true);
+    try {
+      localStorage.setItem(LIBRARY_CACHE_KEY, JSON.stringify({ tracks: nextTracks, playlists: nextPlaylists, storageReady: lib.storageReady, savedAt: Date.now() }));
+    } catch { /* storage full/blocked: SWR cache is best-effort */ }
     // One-time silent artwork backfill after the R2 migration: metadata in
     // the old store is not readable from R2, so refill covers via iTunes.
+    } finally { setIsLoadingLibrary(false); }
     if ((lib.storageReady ?? lib.r2Ready) && !artworkBackfillStarted.current
       && uploaded.some((t) => !t.artwork_url)) {
       artworkBackfillStarted.current = true;
@@ -223,7 +282,7 @@ export default function App() {
       })();
     }
   }, []);
-  useEffect(() => { if (authed) load().catch((e) => setError(e.message)); }, [authed, load]);
+  useEffect(() => { if (authed) load().catch((e) => { setError(e.message); hasLoadedRef.current = true; setHasLoaded(true); setIsLoadingLibrary(false); }); }, [authed, load]);
   const refreshLibrary = async () => {
     setRefreshing(true); setError('');
     try { await load(true); }
@@ -453,9 +512,15 @@ export default function App() {
     finally { setBusy(false); setUploadPct(null); }
   };
 
-  if (authed === null) return <div className="gate"><div className="gate-card"><VibeLogoMark size={44} /><WaveBars /></div></div>;
+  const splash = !splashGone && (
+    <div className={`app-splash ${splashLeaving ? 'is-leaving' : ''}`} role="status" aria-label="Memuat Vibe Music">
+      <VibeLogoMark size={56} /><strong>Vibe Music</strong><WaveBars />
+    </div>
+  );
+  const initialLoading = isLoadingLibrary && !hasLoaded;
+  if (authed === null) return <>{splash}<div className="gate"><div className="gate-card"><VibeLogoMark size={44} /><WaveBars /></div></div></>;
   if (!authed) return (
-    <div className="gate"><div className="gate-card">
+    <>{splash}<div className="gate"><div className="gate-card">
       <VibeLogoMark size={52} /><h1>Vibe Music</h1>
       <p>{trackCount !== null ? `${trackCount} lagu` : 'Masukkan PIN untuk membuka.'}</p>
       <div className="pin-row"><Lock size={18} />
@@ -463,7 +528,7 @@ export default function App() {
           onChange={(e) => setPin(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && submitPin()} /></div>
       {pinErr && <p className="err">{pinErr}</p>}
       <button className="btn-primary big" onClick={submitPin}>Buka</button><small className="build-tag">{BUILD_TAG}</small>
-    </div></div>
+    </div></div></>
   );
 
   const trackRow = (t: Track, i: number) => (
@@ -478,7 +543,7 @@ export default function App() {
   );
 
   return (
-    <div className="shell">
+    <>{splash}<div className="shell">
       <aside className="sidebar">
         <div className="brand"><VibeLogoMark size={30} /><strong>Vibe Music</strong></div>
         <nav>
@@ -494,7 +559,7 @@ export default function App() {
             </button>
           ))}
         </div>
-        <button className="logout" onClick={async () => { await api('/api/auth', { method: 'DELETE' }); setAuthed(false); }}><LogOut size={17} /> Kunci</button>
+        <button className="logout" onClick={async () => { await api('/api/auth', { method: 'DELETE' }); try { localStorage.removeItem(LIBRARY_CACHE_KEY); } catch { /* ignore */ } hasLoadedRef.current = false; setHasLoaded(false); setIsLoadingLibrary(true); setTracks([]); setPlaylists([]); setAuthed(false); }}><LogOut size={17} /> Kunci</button>
       </aside>
 
       <main className="main">
@@ -522,6 +587,9 @@ export default function App() {
             <div className="page-head"><h1>Playlists & Albums</h1><button className="btn-ghost refresh-btn" aria-label="Refresh library" title="Refresh library" disabled={refreshing} onClick={refreshLibrary}>{refreshing ? <WaveBars label="Memperbarui library" /> : <RefreshCw size={16} />}</button>
               <button className="btn-primary" onClick={() => { setNameInput(''); setDialog({ kind: 'create' }); }}><FolderPlus size={17} /> Playlist baru</button></div>
             <div className="pl-grid">
+              {initialLoading && [0, 1, 2, 3].map((i) => (
+                <div key={i} className="pl-card" aria-hidden="true"><div className="skel skel-cover" /><div className="skel skel-line" /><div className="skel skel-line short" /></div>
+              ))}
               {playlists.map((p) => (
                 <div key={p.id} className="pl-card">
                   <button className="pl-cover-btn" title={p.name} onClick={() => { setActiveId(p.id); nav('/'); }}>
@@ -558,15 +626,18 @@ export default function App() {
               )}
             </div>
             <div className="hero">
-              <PlaylistCover playlist={active} size={150} radius={14} />
+              {initialLoading ? <div className="skel skel-hero" aria-hidden="true" /> : <PlaylistCover playlist={active} size={150} radius={14} />}
               <div><small>{active?.is_album ? 'ALBUM' : 'PLAYLIST'}</small><h1>{query ? `Hasil "${query}"` : active?.name || 'My Music'}</h1>
-                <p>{visible.length} lagu</p>
+                {initialLoading ? <div className="skel skel-line short" aria-hidden="true" /> : <p>{visible.length} lagu</p>}
                 <button className="btn-primary" disabled={!visible.length} onClick={() => visible[0] && playTrack(visible[0])}><Play size={17} /> Putar</button>
               </div>
             </div>
             <div className="rows">
+              {initialLoading && [0, 1, 2, 3, 4].map((i) => (
+                <div key={i} className="row skel-row" aria-hidden="true"><span className="row-idx" /><div className="skel skel-thumb" /><div className="row-meta"><div className="skel skel-line" /><div className="skel skel-line short" /></div></div>
+              ))}
               {visible.map(trackRow)}
-              {!visible.length && <p className="sub empty">Belum ada lagu di sini. <button className="link" onClick={() => nav('/upload')}>Upload lagu pertamamu</button></p>}
+              {hasLoaded && !isLoadingLibrary && !visible.length && <p className="sub empty">Belum ada lagu di sini. <button className="link" onClick={() => nav('/upload')}>Upload lagu pertamamu</button></p>}
             </div>
           </section>
         )}
@@ -699,6 +770,6 @@ export default function App() {
           </div>
         </div>
       )}
-    </div>
+    </div></>
   );
 }
