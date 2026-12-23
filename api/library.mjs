@@ -47,11 +47,25 @@ export default async function handler(req, res) {
     }
     case 'track:delete': {
       const t = meta.tracks.find((x) => x.id === b.id);
-      meta.tracks = meta.tracks.filter((x) => x.id !== b.id);
+      // Auto-discovered R2 tracks (stable r2_ ids) have no metadata entry,
+      // so t is often undefined — the client sends the exact object key.
+      // Without it the object was never deleted and the track resurrected
+      // on the next library load (count back to 29).
+      const clientKey = String(b.key || '').replace(/^\/+/, '');
+      const key = (clientKey.startsWith('VibeMusic/') && /\.(mp3|m4a|wav)$/i.test(clientKey))
+        ? clientKey : keyFromTrack(t);
+      // Delete the R2 object FIRST and surface failures: swallowing the
+      // error here is what made deletes silently not stick.
+      if (key) {
+        try { await deleteObject(key); }
+        catch (error) {
+          return json(res, 502, { error: `Cloudflare R2 menolak menghapus ${key}: ${error.message || 'unknown error'}` });
+        }
+      }
+      meta.tracks = meta.tracks.filter((x) => x.id !== b.id && (!key || x.key !== key));
       meta.playlists.forEach((p) => { p.track_ids = p.track_ids.filter((id) => id !== b.id); });
       await writeMeta(meta);
-      const key = keyFromTrack(t); if (key) { try { await deleteObject(key); } catch {} }
-      return json(res, 200, meta);
+      return json(res, 200, { deleted: key || b.id, ...meta });
     }
     case 'playlist:create': {
       const playlist = { id: 'pl_' + Date.now().toString(36), name: String(b.name || 'Playlist').slice(0, 80), created_at: now, is_default: 0, track_ids: [] };

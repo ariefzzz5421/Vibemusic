@@ -5,7 +5,7 @@ import VibeLogoMark from './VibeLogoMark';
 type Track = { id: string; key?: string; title: string; artist: string; audio_url: string; artwork_url: string | null; album?: string | null; created_at: string; folder: string; size?: number | null; broken?: boolean };
 type CoverChoice = { kind: 'icon'; icon: string; hue: number } | { kind: 'image'; url: string };
 type Playlist = { id: string; name: string; created_at: string; is_default: number; is_album?: number; track_ids: string[]; track_count?: number; cover?: CoverChoice | null };
-const BUILD_TAG = 'v2026.12.23c';
+const BUILD_TAG = 'v2026.12.23d';
 const LIBRARY_CACHE_KEY = 'vibemusic_tracks_cache_v1';
 const stamp = (s: number) => Number.isFinite(s) && s > 0 ? `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}` : '0:00';
 const audioErrorMessage = (code?: number) => code === 1 ? 'Pemutaran dibatalkan.' : code === 2 ? 'Koneksi audio terputus. Coba lagi.' : code === 3 ? 'Format audio tidak bisa didekode browser ini.' : code === 4 ? 'Sumber audio tidak didukung atau tidak ditemukan di R2.' : 'Audio gagal diputar. Coba refresh library di halaman Playlists lalu putar lagi.';
@@ -239,7 +239,13 @@ export default function App() {
   const [refreshing, setRefreshing] = useState(false);
   const load = useCallback(async (refresh = false) => {
     if (!hasLoadedRef.current) setIsLoadingLibrary(true);
-    let lib: { storageReady: boolean; r2Ready: boolean; tracks: Track[]; playlists: Playlist[]; albums?: Playlist[]; defaultCover?: CoverChoice };
+    let lib: { storageReady: boolean; r2Ready: boolean; tracks: Track[]; playlists: Playlist[]; albums?: Playlist[]; defaultCover?: CoverChoice } | undefined;
+    // Declared outside the try: the artwork-backfill check below runs after
+    // the finally block. When this was `const uploaded` inside the try, that
+    // check threw "Can't find variable: uploaded" on every load — including
+    // the reload after deleting a track, which surfaced as a red banner and
+    // made the delete look like it never happened.
+    let uploaded: Track[] = [];
     try {
     const [libRes, staticTracks, staticPlaylists] = await Promise.all([
       api<{ storageReady: boolean; r2Ready: boolean; tracks: Track[]; playlists: Playlist[]; albums?: Playlist[]; defaultCover?: CoverChoice }>(`/api/library${refresh ? '?refresh=1' : ''}`),
@@ -248,7 +254,7 @@ export default function App() {
     ]);
     lib = libRes;
     setBlobReady(lib.storageReady);
-    const uploaded = lib.tracks || [];
+    uploaded = lib.tracks || [];
     const seen = new Set(uploaded.map((t) => t.id));
     const nextTracks = [...uploaded, ...(staticTracks as Track[]).filter((t) => !seen.has(t.id))];
     setTracks(nextTracks);
@@ -265,7 +271,7 @@ export default function App() {
     // One-time silent artwork backfill after the R2 migration: metadata in
     // the old store is not readable from R2, so refill covers via iTunes.
     } finally { setIsLoadingLibrary(false); }
-    if ((lib.storageReady ?? lib.r2Ready) && !artworkBackfillStarted.current
+    if (lib && (lib.storageReady ?? lib.r2Ready) && !artworkBackfillStarted.current
       && uploaded.some((t) => !t.artwork_url)) {
       artworkBackfillStarted.current = true;
       void (async () => {
@@ -352,6 +358,36 @@ export default function App() {
         ? { ...x, track_ids: has ? [...x.track_ids, trackId] : x.track_ids.filter((id) => id !== trackId) } : x));
       setError((e as Error).message);
     });
+  };
+
+  const writeCache = (nextTracks: Track[], nextPlaylists: Playlist[]) => {
+    try {
+      localStorage.setItem(LIBRARY_CACHE_KEY, JSON.stringify({ tracks: nextTracks, playlists: nextPlaylists, storageReady, savedAt: Date.now() }));
+    } catch { /* storage full/blocked: SWR cache is best-effort */ }
+  };
+  /* Optimistic track delete: row + count + cache update instantly, no
+     library reload (a reload could resurrect the track from a stale server
+     cache and flash the page). Rollback restores everything if the R2
+     delete fails, with the server's reason in the banner. The track key
+     goes along so the server deletes the exact R2 object even for
+     auto-discovered tracks that have no metadata entry. */
+  const deleteTrack = (t: Track) => {
+    const prevTracks = tracks;
+    const prevPlaylists = playlists;
+    const nextTracks = tracks.filter((x) => x.id !== t.id);
+    const nextPlaylists = playlists.map((p) => ({ ...p, track_ids: p.track_ids.filter((id) => id !== t.id) }));
+    setTracks(nextTracks);
+    setPlaylists(nextPlaylists);
+    writeCache(nextTracks, nextPlaylists);
+    setError('');
+    post({ action: 'track:delete', id: t.id, key: t.key })
+      .then(() => flash('Lagu dihapus.'))
+      .catch((e) => {
+        setTracks(prevTracks);
+        setPlaylists(prevPlaylists);
+        writeCache(prevTracks, prevPlaylists);
+        setError(`Gagal menghapus "${t.title}" dari Cloudflare R2: ${(e as Error).message}`);
+      });
   };
 
   const active = playlists.find((p) => p.id === activeId) || playlists[0];
@@ -538,7 +574,7 @@ export default function App() {
       <div className="row-meta"><strong>{t.title}</strong><span>{t.artist}</span></div>
       <span className="row-folder">{t.broken ? <em className="row-broken">File rusak</em> : t.folder}</span>
       <button className="icon-btn" title="Tambah ke playlist" onClick={(e) => { e.stopPropagation(); setDialog({ kind: 'add', track: t }); }}><Plus size={18} /></button>
-      {(t.key || t.id.startsWith('up_') || t.id.startsWith('r2_')) && <button className="icon-btn danger" title="Hapus lagu" onClick={async (e) => { e.stopPropagation(); if (confirm(`Hapus "${t.title}"?`)) { await act({ action: 'track:delete', id: t.id }); flash('Lagu dihapus.'); } }}><Trash2 size={17} /></button>}
+      {(t.key || t.id.startsWith('up_') || t.id.startsWith('r2_')) && <button className="icon-btn danger" title="Hapus lagu" onClick={(e) => { e.stopPropagation(); if (confirm(`Hapus "${t.title}"?`)) deleteTrack(t); }}><Trash2 size={17} /></button>}
     </div>
   );
 
