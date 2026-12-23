@@ -289,11 +289,26 @@ export default function App() {
     const el = audio.current; if (!el) return;
     if (el.src !== t.audio_url) { el.src = t.audio_url; el.load(); }
     el.play().then(() => setPlaying(true)).catch((err: DOMException) => {
+      if (el.src !== t.audio_url) return; // superseded by a newer track tap
       // One retry once the browser says it can play (slow R2 first byte).
+      // If canplay already fired before this catch ran, retry immediately —
+      // waiting for another canplay would stall at 0:00 forever.
       if (err?.name === 'NotSupportedError' || err?.name === 'AbortError') {
-        const retry = () => { el.removeEventListener('canplay', retry); el.play().then(() => setPlaying(true)).catch(() => setPlaying(false)); };
-        el.addEventListener('canplay', retry);
-        setTimeout(() => el.removeEventListener('canplay', retry), 15000);
+        let done = false;
+        const retry = () => {
+          if (done || el.src !== t.audio_url) return;
+          done = true;
+          el.removeEventListener('canplay', retry);
+          el.play().then(() => setPlaying(true)).catch(() => {
+            setPlaying(false);
+            if (el.error) setError(audioErrorMessage(el.error.code));
+          });
+        };
+        if (el.readyState >= 3) retry();
+        else {
+          el.addEventListener('canplay', retry);
+          setTimeout(() => { el.removeEventListener('canplay', retry); if (!done && el.paused) setPlaying(false); }, 15000);
+        }
         return;
       }
       setPlaying(false);
@@ -308,8 +323,14 @@ export default function App() {
   };
   const toggle = () => {
     if (!audio.current || !current) return;
-    if (playing) { audio.current.pause(); setPlaying(false); }
-    else { const el = audio.current; if (!el.src) el.load(); el.play().then(() => setPlaying(true)).catch(() => { setPlaying(false); if (el.error) setError(audioErrorMessage(el.error.code)); }); }
+    const el = audio.current;
+    if (!el.paused) { el.pause(); setPlaying(false); }
+    else {
+      // Recover a stalled/errored element (e.g. metadata never loaded):
+      // re-point src at the current track and reload inside the tap.
+      if (el.src !== current.audio_url || el.error) { el.src = current.audio_url; el.load(); }
+      el.play().then(() => setPlaying(true)).catch(() => { setPlaying(false); if (el.error) setError(audioErrorMessage(el.error.code)); });
+    }
   };
   const step = (dir: 1 | -1) => {
     if (!visible.length) return;
@@ -327,8 +348,8 @@ export default function App() {
   useEffect(() => {
     if (!('mediaSession' in navigator)) return;
     const ms = navigator.mediaSession;
-    ms.setActionHandler('play', () => toggle());
-    ms.setActionHandler('pause', () => toggle());
+    ms.setActionHandler('play', () => { const el = audio.current; if (el && el.paused) el.play().then(() => setPlaying(true)).catch(() => setPlaying(false)); });
+    ms.setActionHandler('pause', () => { audio.current?.pause(); setPlaying(false); });
     ms.setActionHandler('nexttrack', () => step(1));
     ms.setActionHandler('previoustrack', () => step(-1));
     ms.playbackState = playing ? 'playing' : 'paused';
@@ -505,7 +526,12 @@ export default function App() {
           <button className="icon-btn" onClick={() => setVolume(volume ? 0 : 0.8)}>{volume ? <Volume2 size={18} /> : <VolumeX size={18} />}</button>
           <input type="range" min={0} max={1} step={0.01} value={volume} onChange={(e) => setVolume(Number(e.target.value))} />
         </div>
-        <audio ref={audio} src={current?.audio_url} preload="auto" playsInline
+        {/* No src prop on purpose: playTrack sets el.src imperatively inside
+            the tap gesture. A React src prop re-assigns the same URL on the
+            setCurrent re-render, and re-assigning src (even unchanged)
+            restarts resource selection, aborting play() — track stuck at
+            0:00 with a pause icon. src is managed only in playTrack/toggle. */}
+        <audio ref={audio} preload="auto" playsInline
           onTimeUpdate={(e) => { const s = Math.floor(e.currentTarget.currentTime); setPosition((p) => Math.floor(p) === s ? p : e.currentTarget.currentTime); }}
           onLoadedMetadata={(e) => { setDuration(Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : 0); e.currentTarget.volume = volume; }}
           onDurationChange={(e) => setDuration(Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : 0)}
