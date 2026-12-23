@@ -5,7 +5,7 @@ import VibeLogoMark from './VibeLogoMark';
 type Track = { id: string; key?: string; title: string; artist: string; audio_url: string; artwork_url: string | null; album?: string | null; created_at: string; folder: string; size?: number | null; broken?: boolean };
 type CoverChoice = { kind: 'icon'; icon: string; hue: number } | { kind: 'image'; url: string };
 type Playlist = { id: string; name: string; created_at: string; is_default: number; is_album?: number; track_ids: string[]; track_count?: number; cover?: CoverChoice | null };
-const BUILD_TAG = 'v2026.12.23';
+const BUILD_TAG = 'v2026.12.23b';
 const stamp = (s: number) => Number.isFinite(s) && s > 0 ? `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}` : '0:00';
 const audioErrorMessage = (code?: number) => code === 1 ? 'Pemutaran dibatalkan.' : code === 2 ? 'Koneksi audio terputus. Coba lagi.' : code === 3 ? 'Format audio tidak bisa didekode browser ini.' : code === 4 ? 'Sumber audio tidak didukung atau tidak ditemukan di R2.' : 'Audio gagal diputar. Coba refresh library di halaman Playlists lalu putar lagi.';
 
@@ -155,10 +155,39 @@ export default function App() {
   const [nameInput, setNameInput] = useState('');
   const [files, setFiles] = useState<File[]>([]); const [uploadPct, setUploadPct] = useState<number | null>(null);
   const audio = useRef<HTMLAudioElement>(null); const fileRef = useRef<HTMLInputElement>(null); const artworkBackfillStarted = useRef(false);
+  // Playback intent: id of the track the user last asked to hear, or null
+  // after an explicit pause. Retries/watchdogs only act while intent matches,
+  // so a superseded tap or a manual pause is never overridden.
+  const wantPlayRef = useRef<string | null>(null);
+  const playSeqRef = useRef(0);
 
   const nav = (p: string) => { history.pushState({}, '', p); setRoute(p); };
   useEffect(() => { const f = () => setRoute(location.pathname); addEventListener('popstate', f); return () => removeEventListener('popstate', f); }, []);
   useEffect(() => { api<{ authed: boolean; trackCount?: number | null }>('/api/auth').then((d) => { setAuthed(d.authed); if (typeof d.trackCount === 'number') setTrackCount(d.trackCount); }).catch(() => setAuthed(false)); }, []);
+  // Stale-tab self-update: a phone tab (or bfcache restore) can keep running
+  // an old bundle for days, which looks exactly like "the fix did nothing".
+  // Compare the bundle this page loaded with the one index.html points to
+  // now; if they differ and nothing is playing, reload once into the new
+  // build. Guarded per target bundle so a CDN hiccup cannot loop reloads.
+  useEffect(() => {
+    const check = async () => {
+      try {
+        const mine = document.querySelector<HTMLScriptElement>('script[src*="/assets/index-"]')?.src;
+        if (!mine || (audio.current && !audio.current.paused)) return;
+        const html = await fetch(`/?v=${Date.now()}`, { cache: 'no-store' }).then((r) => r.ok ? r.text() : '');
+        const live = html.match(/\/assets\/index-[\w-]+\.js/)?.[0];
+        if (!live || mine.endsWith(live)) return;
+        const guard = `vibe-reloaded-${live}`;
+        if (sessionStorage.getItem(guard)) return;
+        sessionStorage.setItem(guard, '1');
+        location.reload();
+      } catch { /* offline or blocked: keep running this build */ }
+    };
+    const t = setTimeout(check, 4000);
+    const onVis = () => { if (document.visibilityState === 'visible') void check(); };
+    document.addEventListener('visibilitychange', onVis);
+    return () => { clearTimeout(t); document.removeEventListener('visibilitychange', onVis); };
+  }, []);
 
   const [refreshing, setRefreshing] = useState(false);
   const load = useCallback(async (refresh = false) => {
@@ -279,74 +308,96 @@ export default function App() {
     const i = visible.findIndex((t) => t.id === current.id);
     return i < 0 ? visible : [...visible.slice(i + 1), ...visible.slice(0, i)];
   }, [visible, current]);
+  // Single playback entry point. Order matters on iOS Safari and Android
+  // Chrome alike:
+  //  1. Point src at the track and call play() FIRST, synchronously inside
+  //     the tap gesture — this is what unlocks the element on iOS and keeps
+  //     transient activation on Android. React state updates come after, so
+  //     no re-render (Now Playing overlay, queue, MediaSession effect) can
+  //     interleave with the gesture.
+  //  2. Never call el.load() right after setting src: assigning src already
+  //     starts resource selection, and an explicit load() in the same tick
+  //     restarts it — on Safari that aborts the play() that follows and the
+  //     track sits at 0:00 / -0:00 behind a pause icon. load() is only for
+  //     the watchdog reload of an unchanged src.
+  //  3. No React src prop on <audio> (see footer): React re-assigning the
+  //     same URL on re-render restarts selection the same way.
+  const startPlayback = (t: Track) => {
+    const el = audio.current; if (!el) return;
+    const seq = ++playSeqRef.current;
+    wantPlayRef.current = t.id;
+    const isCurrent = () => playSeqRef.current === seq && wantPlayRef.current === t.id;
+    if (el.dataset.trackId !== t.id || !el.src) {
+      el.dataset.trackId = t.id;
+      el.src = t.audio_url;
+    }
+    const attempt = (retriesLeft: number) => {
+      if (!isCurrent()) return;
+      el.play().then(() => { if (isCurrent()) { setPlaying(true); setError(''); } })
+        .catch((err: DOMException) => {
+          if (!isCurrent()) return;
+          // AbortError: a load/seek interrupted play(). NotSupportedError
+          // with no media error yet: source not ready. Both are worth a
+          // retry once data arrives; the element is already gesture-unlocked
+          // by the first play() call, so later retries are allowed.
+          if ((err?.name === 'AbortError' || err?.name === 'NotSupportedError') && retriesLeft > 0 && !el.error) {
+            let done = false;
+            const retry = () => {
+              if (done) return; done = true;
+              el.removeEventListener('canplay', retry);
+              el.removeEventListener('loadeddata', retry);
+              attempt(retriesLeft - 1);
+            };
+            if (el.readyState >= 3) setTimeout(retry, 250);
+            else {
+              el.addEventListener('canplay', retry);
+              el.addEventListener('loadeddata', retry);
+              setTimeout(retry, 2500);
+            }
+            return;
+          }
+          setPlaying(false);
+          if (el.error) setError(`${audioErrorMessage(el.error.code)} (${BUILD_TAG})`);
+          else if (err?.name === 'NotAllowedError') setError(`Browser memblokir autoplay. Ketuk tombol Play sekali lagi. (${BUILD_TAG})`);
+          else setError(`Audio gagal diputar (${err?.name || 'unknown'}). Ketuk Play untuk coba lagi. (${BUILD_TAG})`);
+        });
+    };
+    attempt(3);
+    // Watchdog: metadata should arrive within seconds even on LTE. If it
+    // never does, reload the same src once (element is unlocked by now);
+    // if it still does not, say so with diagnostics instead of a stuck
+    // pause icon over 0:00 / -0:00.
+    setTimeout(() => {
+      if (!isCurrent() || el.readyState >= 1) return;
+      el.load();
+      attempt(2);
+      setTimeout(() => {
+        if (!isCurrent() || el.readyState >= 1) return;
+        setPlaying(false);
+        setError(`"${t.title}" tidak bisa dimuat dari R2 (readyState ${el.readyState}, networkState ${el.networkState}${el.error ? `, error ${el.error.code}` : ''}, ${BUILD_TAG}). Coba refresh library di halaman Playlists, atau upload ulang file-nya.`);
+      }, 9000);
+    }, 7000);
+  };
   const playTrack = (t: Track, openRoom = false) => {
     if (t.broken || (t.size !== null && t.size !== undefined && t.size < 1024)) {
       // Truncated upload in R2 (e.g. a 4-byte ID3 header): no player fix
       // can play it. Say exactly that instead of a stuck 0:00 pause icon.
+      wantPlayRef.current = null;
       setPlaying(false);
       setError(`File "${t.title}" di R2 rusak (${t.size ?? 0} byte, terpotong saat upload). Upload ulang file aslinya lewat halaman Upload.`);
       return;
     }
-    if (openRoom) setNowOpen(true);
-    if (current?.id === t.id) { if (!openRoom) toggle(); return; }
+    if (current?.id === t.id) { if (openRoom) setNowOpen(true); else toggle(); return; }
+    // Start audio inside the gesture BEFORE any state update re-renders.
+    startPlayback(t);
     setCurrent(t); setPosition(0); setDuration(0); setError('');
-    // Android Chrome: play() must run synchronously inside the tap gesture
-    // and src must already point at the new track. Deferring to rAF after a
-    // React state update loses the gesture (NotAllowedError) and can load
-    // the previous/empty src before React re-renders.
-    const el = audio.current; if (!el) return;
-    if (el.src !== t.audio_url) { el.src = t.audio_url; el.load(); }
-    el.play().then(() => setPlaying(true)).catch((err: DOMException) => {
-      if (el.src !== t.audio_url) return; // superseded by a newer track tap
-      // One retry once the browser says it can play (slow R2 first byte).
-      // If canplay already fired before this catch ran, retry immediately —
-      // waiting for another canplay would stall at 0:00 forever.
-      if (err?.name === 'NotSupportedError' || err?.name === 'AbortError') {
-        let done = false;
-        const retry = () => {
-          if (done || el.src !== t.audio_url) return;
-          done = true;
-          el.removeEventListener('canplay', retry);
-          el.play().then(() => setPlaying(true)).catch(() => {
-            setPlaying(false);
-            if (el.error) setError(audioErrorMessage(el.error.code));
-          });
-        };
-        if (el.readyState >= 3) retry();
-        else {
-          el.addEventListener('canplay', retry);
-          setTimeout(() => { el.removeEventListener('canplay', retry); if (!done && el.paused) setPlaying(false); }, 15000);
-        }
-        return;
-      }
-      setPlaying(false);
-      if (el.error) setError(audioErrorMessage(el.error.code));
-    });
-    // Watchdog: if metadata never arrives, surface an error instead of
-    // leaving a pause icon over 0:00 / -0:00 forever.
-    setTimeout(() => {
-      if (el.src === t.audio_url && el.readyState < 1) {
-        setPlaying(false);
-        setError(`"${t.title}" tidak bisa dimuat dari R2. Coba refresh library di halaman Playlists, atau upload ulang file-nya.`);
-      }
-    }, 12000);
-    if ('mediaSession' in navigator) {
-      navigator.mediaSession.metadata = new MediaMetadata({
-        title: t.title, artist: t.artist, album: t.album || 'Vibe Music',
-        artwork: t.artwork_url ? [{ src: t.artwork_url }] : [],
-      });
-    }
+    if (openRoom) setNowOpen(true);
   };
   const toggle = () => {
     if (!audio.current || !current) return;
     const el = audio.current;
-    if (!el.paused) { el.pause(); setPlaying(false); }
-    else {
-      // Recover a stalled/errored element (e.g. metadata never loaded):
-      // re-point src at the current track and reload inside the tap.
-      if (el.src !== current.audio_url || el.error) { el.src = current.audio_url; el.load(); }
-      el.play().then(() => setPlaying(true)).catch(() => { setPlaying(false); if (el.error) setError(audioErrorMessage(el.error.code)); });
-    }
+    if (!el.paused) { wantPlayRef.current = null; playSeqRef.current += 1; el.pause(); setPlaying(false); }
+    else startPlayback(current);
   };
   const step = (dir: 1 | -1) => {
     if (!visible.length) return;
@@ -356,19 +407,30 @@ export default function App() {
     if (next) playTrack(next);
   };
   const onEnded = () => {
-    if (repeat === 'one' && audio.current) { audio.current.currentTime = 0; audio.current.play().catch(() => setPlaying(false)); return; }
+    if (repeat === 'one' && audio.current && current) { audio.current.currentTime = 0; startPlayback(current); return; }
     const i = visible.findIndex((t) => t.id === current?.id);
     if (repeat === 'off' && i === visible.length - 1 && !shuffle) { setPlaying(false); return; }
     step(1);
   };
   useEffect(() => {
+    // MediaSession is decoration (lock-screen controls), never part of the
+    // tap-to-play path, and every call is guarded: a throwing artwork URL
+    // or unsupported handler must not break playback on any browser.
     if (!('mediaSession' in navigator)) return;
-    const ms = navigator.mediaSession;
-    ms.setActionHandler('play', () => { const el = audio.current; if (el && el.paused) el.play().then(() => setPlaying(true)).catch(() => setPlaying(false)); });
-    ms.setActionHandler('pause', () => { audio.current?.pause(); setPlaying(false); });
-    ms.setActionHandler('nexttrack', () => step(1));
-    ms.setActionHandler('previoustrack', () => step(-1));
-    ms.playbackState = playing ? 'playing' : 'paused';
+    try {
+      const ms = navigator.mediaSession;
+      if (current) {
+        ms.metadata = new MediaMetadata({
+          title: current.title, artist: current.artist, album: current.album || 'Vibe Music',
+          artwork: current.artwork_url ? [{ src: current.artwork_url }] : [],
+        });
+      }
+      ms.setActionHandler('play', () => { if (current) startPlayback(current); });
+      ms.setActionHandler('pause', () => { wantPlayRef.current = null; playSeqRef.current += 1; audio.current?.pause(); setPlaying(false); });
+      ms.setActionHandler('nexttrack', () => step(1));
+      ms.setActionHandler('previoustrack', () => step(-1));
+      ms.playbackState = playing ? 'playing' : 'paused';
+    } catch { /* lock-screen controls unavailable; playback unaffected */ }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playing, current, visible]);
   const submitPin = async () => {
@@ -542,16 +604,18 @@ export default function App() {
           <button className="icon-btn" onClick={() => setVolume(volume ? 0 : 0.8)}>{volume ? <Volume2 size={18} /> : <VolumeX size={18} />}</button>
           <input type="range" min={0} max={1} step={0.01} value={volume} onChange={(e) => setVolume(Number(e.target.value))} />
         </div>
-        {/* No src prop on purpose: playTrack sets el.src imperatively inside
-            the tap gesture. A React src prop re-assigns the same URL on the
-            setCurrent re-render, and re-assigning src (even unchanged)
-            restarts resource selection, aborting play() — track stuck at
-            0:00 with a pause icon. src is managed only in playTrack/toggle. */}
-        <audio ref={audio} preload="auto" playsInline
+        {/* No src prop, no crossOrigin, preload="metadata" — the combination
+            that played on akk's phone before the cf6e748 regression.
+            startPlayback sets el.src imperatively inside the tap gesture;
+            a React src prop would re-assign the same URL on re-render and
+            restart resource selection, aborting play() (stuck 0:00 behind
+            a pause icon). crossOrigin stays off: R2 public URLs need no
+            CORS for playback, and asking for it can only fail the load. */}
+        <audio ref={audio} preload="metadata" playsInline
           onTimeUpdate={(e) => { const s = Math.floor(e.currentTarget.currentTime); setPosition((p) => Math.floor(p) === s ? p : e.currentTarget.currentTime); }}
           onLoadedMetadata={(e) => { setDuration(Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : 0); e.currentTarget.volume = volume; }}
           onDurationChange={(e) => setDuration(Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : 0)}
-          onError={(e) => { if (current) { setPlaying(false); setError(audioErrorMessage(e.currentTarget.error?.code)); } }}
+          onError={(e) => { const el = e.currentTarget; if (current && el.src && el.dataset.trackId === current.id) { setPlaying(false); setError(`${audioErrorMessage(el.error?.code)} (${BUILD_TAG})`); } }}
           onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={onEnded} />
       </footer>
 
