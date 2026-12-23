@@ -2,9 +2,10 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AudioLines, Check, ChevronDown, Crown, Disc3, Drum, Flame, FolderPlus, Guitar, Headphones, Heart, Home, ImagePlus, Library, ListMusic, ListOrdered, Lock, LogOut, Mic, Moon, Music2, Palette, Pause, Pencil, Piano, Play, Plus, Radio, Repeat, Repeat1, Search, Shuffle, SkipBack, SkipForward, Sparkles, Star, Sun, Trash2, Upload, RefreshCw, Volume2, VolumeX, Waves, X, Zap } from 'lucide-react';
 import VibeLogoMark from './VibeLogoMark';
 
-type Track = { id: string; key?: string; title: string; artist: string; audio_url: string; artwork_url: string | null; album?: string | null; created_at: string; folder: string; size?: number | null };
+type Track = { id: string; key?: string; title: string; artist: string; audio_url: string; artwork_url: string | null; album?: string | null; created_at: string; folder: string; size?: number | null; broken?: boolean };
 type CoverChoice = { kind: 'icon'; icon: string; hue: number } | { kind: 'image'; url: string };
 type Playlist = { id: string; name: string; created_at: string; is_default: number; is_album?: number; track_ids: string[]; track_count?: number; cover?: CoverChoice | null };
+const BUILD_TAG = 'v2026.12.23';
 const stamp = (s: number) => Number.isFinite(s) && s > 0 ? `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}` : '0:00';
 const audioErrorMessage = (code?: number) => code === 1 ? 'Pemutaran dibatalkan.' : code === 2 ? 'Koneksi audio terputus. Coba lagi.' : code === 3 ? 'Format audio tidak bisa didekode browser ini.' : code === 4 ? 'Sumber audio tidak didukung atau tidak ditemukan di R2.' : 'Audio gagal diputar. Coba refresh library di halaman Playlists lalu putar lagi.';
 
@@ -186,8 +187,8 @@ export default function App() {
             method: 'POST', body: JSON.stringify({ limit: 15 }),
           }).catch(() => null);
           if (!result) break;
-          if (result.matched.length) matchedAny = true;
-          if (!result.remaining || !result.matched.length) break;
+          if (result.matched?.length) matchedAny = true;
+          if (!result.remaining || !result.matched?.length) break;
         }
         if (matchedAny) await load(true);
       })();
@@ -279,6 +280,13 @@ export default function App() {
     return i < 0 ? visible : [...visible.slice(i + 1), ...visible.slice(0, i)];
   }, [visible, current]);
   const playTrack = (t: Track, openRoom = false) => {
+    if (t.broken || (t.size !== null && t.size !== undefined && t.size < 1024)) {
+      // Truncated upload in R2 (e.g. a 4-byte ID3 header): no player fix
+      // can play it. Say exactly that instead of a stuck 0:00 pause icon.
+      setPlaying(false);
+      setError(`File "${t.title}" di R2 rusak (${t.size ?? 0} byte, terpotong saat upload). Upload ulang file aslinya lewat halaman Upload.`);
+      return;
+    }
     if (openRoom) setNowOpen(true);
     if (current?.id === t.id) { if (!openRoom) toggle(); return; }
     setCurrent(t); setPosition(0); setDuration(0); setError('');
@@ -314,6 +322,14 @@ export default function App() {
       setPlaying(false);
       if (el.error) setError(audioErrorMessage(el.error.code));
     });
+    // Watchdog: if metadata never arrives, surface an error instead of
+    // leaving a pause icon over 0:00 / -0:00 forever.
+    setTimeout(() => {
+      if (el.src === t.audio_url && el.readyState < 1) {
+        setPlaying(false);
+        setError(`"${t.title}" tidak bisa dimuat dari R2. Coba refresh library di halaman Playlists, atau upload ulang file-nya.`);
+      }
+    }, 12000);
     if ('mediaSession' in navigator) {
       navigator.mediaSession.metadata = new MediaMetadata({
         title: t.title, artist: t.artist, album: t.album || 'Vibe Music',
@@ -384,7 +400,7 @@ export default function App() {
         <input type="password" inputMode="numeric" autoFocus value={pin} placeholder="PIN"
           onChange={(e) => setPin(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && submitPin()} /></div>
       {pinErr && <p className="err">{pinErr}</p>}
-      <button className="btn-primary big" onClick={submitPin}>Buka</button>
+      <button className="btn-primary big" onClick={submitPin}>Buka</button><small className="build-tag">{BUILD_TAG}</small>
     </div></div>
   );
 
@@ -393,7 +409,7 @@ export default function App() {
       <span className="row-idx">{current?.id === t.id && playing ? <AudioLines size={16} className="eq" /> : i + 1}</span>
       <Cover track={t} />
       <div className="row-meta"><strong>{t.title}</strong><span>{t.artist}</span></div>
-      <span className="row-folder">{t.folder}</span>
+      <span className="row-folder">{t.broken ? <em className="row-broken">File rusak</em> : t.folder}</span>
       <button className="icon-btn" title="Tambah ke playlist" onClick={(e) => { e.stopPropagation(); setDialog({ kind: 'add', track: t }); }}><Plus size={18} /></button>
       {(t.key || t.id.startsWith('up_') || t.id.startsWith('r2_')) && <button className="icon-btn danger" title="Hapus lagu" onClick={async (e) => { e.stopPropagation(); if (confirm(`Hapus "${t.title}"?`)) { await act({ action: 'track:delete', id: t.id }); flash('Lagu dihapus.'); } }}><Trash2 size={17} /></button>}
     </div>
@@ -556,6 +572,7 @@ export default function App() {
               <strong>{current.title}</strong>
               <span>{current.artist}{current.album ? ` · ${current.album}` : ''}</span>
             </div>
+            {error && <div className="now-error">{error}<button className="icon-btn" onClick={() => setError('')}><X size={16} /></button></div>}
             <div className="now-seek">
               <input type="range" min={0} max={duration || 0} step={0.1} value={position}
                 onChange={(e) => { const v = Number(e.target.value); setPosition(v); if (audio.current) audio.current.currentTime = v; }} />

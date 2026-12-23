@@ -35,6 +35,7 @@ export default async function handler(req, res) {
       if (!/\.(mp3|m4a|wav)$/i.test(filename) || !(AUDIO_TYPES.has(requestedType) || AUDIO_TYPES.has(contentType))) {
         return json(res, 400, { error: 'Upload lagu hanya menerima MP3, M4A, atau WAV.' });
       }
+      if (size < 1024) return json(res, 400, { error: 'File audio kosong/rusak (di bawah 1 KB). Pilih file aslinya.' });
       if (size > 100 * 1024 * 1024) return json(res, 400, { error: 'File maks 100 MB.' });
     } else {
       if (!(IMAGE_TYPES.has(requestedType) || IMAGE_TYPES.has(contentType))) return json(res, 400, { error: 'Cover harus gambar JPEG, PNG, WebP, atau GIF.' });
@@ -44,7 +45,7 @@ export default async function handler(req, res) {
     const key = kind === 'cover'
       ? `${MUSIC_PREFIX}covers/${filename}`
       : `${MUSIC_PREFIX}${filename}`;
-    const uploadUrl = await presignUpload({ key, contentType });
+    const uploadUrl = await presignUpload({ key, contentType, size });
     return json(res, 200, { uploadUrl, key, url: publicObjectUrl(key), contentType });
   } catch (error) {
     return json(res, 400, { error: error.message || 'Upload gagal disiapkan.' });

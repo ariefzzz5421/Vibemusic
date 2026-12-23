@@ -182,3 +182,7 @@ h1{font-family:'Space Grotesk',sans-serif;margin:0}
 .refresh-btn .wave-bars{height:16px}
 .refresh-btn .wave-bars i{width:3px;height:6px}
 @media (prefers-reduced-motion:reduce){.wave-bars i{animation:none;transform:scaleY(1.4)}}
+
+.row-broken{color:#f0a35e;font-style:normal;font-weight:700}
+.now-error{background:#2a1a10;border:1px solid #6b4423;color:#f5c48a;border-radius:12px;padding:10px 12px;font-size:13px;display:flex;gap:8px;align-items:center}
+.build-tag{color:var(--muted);font-size:11px;opacity:.7}

@@ -179,6 +179,10 @@ export async function listAudioTracks(meta = { tracks: [] }) {
         created_at: saved?.created_at || object.LastModified?.toISOString() || '',
         folder: album?.name || 'My Music',
         size: object.Size || null,
+        // A real song is never a few bytes. Two uploads landed as 4-byte
+        // truncated ID3 headers and fail with MEDIA_ERR_SRC_NOT_SUPPORTED;
+        // flag them so the UI can say so instead of stalling at 0:00.
+        broken: (object.Size || 0) < 1024,
         _albumRoot: album?.root || null,
         _folderCover: folderCover,
       };
@@ -228,11 +232,15 @@ export async function readLibrary({ refresh = false } = {}) {
   return value;
 }
 
-export async function presignUpload({ key, contentType }) {
+export async function presignUpload({ key, contentType, size }) {
   const command = new PutObjectCommand({
     Bucket: r2Bucket(),
     Key: key,
     ContentType: contentTypeForKey(key, contentType),
+    // Bind the exact byte length into the signature: a truncated PUT
+    // (the failure that left 4-byte songs in R2) is rejected by R2
+    // instead of silently storing a corrupt file.
+    ...(size > 0 ? { ContentLength: size } : {}),
   });
   return getSignedUrl(r2Client(), command, { expiresIn: 15 * 60 });
 }
