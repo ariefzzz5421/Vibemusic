@@ -221,3 +221,12 @@ h1{font-family:'Space Grotesk',sans-serif;margin:0}
 .row-idx .wave-bars{height:14px}.row-idx .wave-bars i{width:3px;height:5px}
 .play-btn .wave-bars,.now-play .wave-bars{height:18px}
 @media(max-width:760px){.genre-chip{padding:3px 8px;font-size:11px}.hero-actions .btn-ghost{padding:9px 14px}}
+.shuffle-filter{position:relative;padding:10px 14px}
+.filter-badge{background:var(--accent);color:var(--accent-ink);border-radius:999px;min-width:20px;height:20px;display:inline-grid;place-items:center;font-size:12px;font-weight:800;padding:0 6px}
+.shuffle-count{display:block;color:var(--muted);margin-top:10px;letter-spacing:0;text-transform:none;font-weight:500}
+.exclude-list{display:flex;flex-direction:column;gap:4px;max-height:46dvh;overflow-y:auto}
+.exclude-list button{display:flex;align-items:center;gap:12px;padding:11px 12px;border-radius:10px;text-align:left;color:var(--muted)}
+.exclude-list button:hover{background:var(--panel2)}
+.exclude-list button.on{background:#3a2418;color:#f0c48a}
+.exclude-list button span{flex:1}.exclude-list button small{color:var(--muted)}
+.genre-presets button{display:inline-flex;align-items:center;gap:6px}

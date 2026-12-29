@@ -1,11 +1,12 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AudioLines, Check, ChevronDown, Crown, Disc3, Drum, Flame, FolderPlus, Guitar, Headphones, Heart, Home, ImagePlus, Library, ListMusic, ListOrdered, Lock, LogOut, Mic, Moon, Music2, Palette, Pause, Pencil, Piano, Play, Plus, Radio, Repeat, Repeat1, Search, Shuffle, SkipBack, SkipForward, Sparkles, Star, Sun, Trash2, Upload, RefreshCw, Volume2, VolumeX, Waves, X, Zap } from 'lucide-react';
+import { AudioLines, Check, ChevronDown, Crown, Disc3, Drum, Filter, Flame, FolderPlus, Guitar, Headphones, Heart, Home, ImagePlus, Library, ListMusic, ListOrdered, Lock, LogOut, Mic, Moon, Music2, Palette, Pause, Pencil, Piano, Play, Plus, Radio, Repeat, Repeat1, Search, Shuffle, SkipBack, SkipForward, Sparkles, Star, Sun, Trash2, Upload, RefreshCw, Volume2, VolumeX, Waves, X, Zap } from 'lucide-react';
 import VibeLogoMark from './VibeLogoMark';
 
 type Track = { id: string; key?: string; title: string; artist: string; audio_url: string; artwork_url: string | null; album?: string | null; created_at: string; folder: string; size?: number | null; broken?: boolean; genre?: string | null; artwork_source?: string | null; artwork_check_v?: number | null };
 type CoverChoice = { kind: 'icon'; icon: string; hue: number } | { kind: 'image'; url: string };
 type Playlist = { id: string; name: string; created_at: string; is_default: number; is_album?: number; track_ids: string[]; track_count?: number; cover?: CoverChoice | null };
 const BUILD_TAG = 'v2026.12.29';
+const GENRE_ICONS: Record<string, typeof Music2> = { Orchestra: AudioLines, Dangdut: Drum, Pop: Mic, Rock: Guitar, 'Pop Rock': Guitar, Metal: Zap, Jazz: Piano, Classical: Piano, EDM: Disc3, 'Hip-Hop': Headphones, Anime: Sparkles, Instrumental: Waves, Lainnya: ListMusic };
 const GENRE_PRESETS = ['Orchestra','Dangdut','Pop','Rock','Pop Rock','Metal','Jazz','Classical','EDM','Hip-Hop','Anime','Instrumental','Lainnya'];
 const shuffled = <T,>(list: T[]) => { const a=[...list]; for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1)); [a[i],a[j]]=[a[j],a[i]];} return a; };
 const LIBRARY_CACHE_KEY = 'vibemusic_tracks_cache_v1';
@@ -160,7 +161,7 @@ export default function App() {
   const [duration, setDuration] = useState(0); const [position, setPosition] = useState(0); const [volume, setVolume] = useState(0.8);
   const [shuffle, setShuffle] = useState(false); const [shuffleOrder, setShuffleOrder] = useState<string[]>([]); const [excludedGenres, setExcludedGenres] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem('vibemusic_excluded_genres') || '[]'); } catch { return []; } }); const [bufferingId, setBufferingId] = useState<string | null>(null); const [repeat, setRepeat] = useState<'off' | 'all' | 'one'>('off');
   const [notice, setNotice] = useState(''); const [error, setError] = useState(''); const [busy, setBusy] = useState(false);
-  const [dialog, setDialog] = useState<null | { kind: 'create' | 'rename' | 'add' | 'cover' | 'genre'; playlist?: Playlist; track?: Track }>(null);
+  const [dialog, setDialog] = useState<null | { kind: 'create' | 'rename' | 'add' | 'cover' | 'genre' | 'exclude'; playlist?: Playlist; track?: Track }>(null);
   const [nowOpen, setNowOpen] = useState(false); const [dragY, setDragY] = useState(0);
   const touchY = useRef<number | null>(null);
   const [nameInput, setNameInput] = useState('');
@@ -727,13 +728,9 @@ export default function App() {
                 <div className="hero-actions">
                   <button className="btn-primary" disabled={!visible.length} onClick={() => { setShuffle(false); setShuffleOrder([]); const first = visible.find(healthy); if (first) playTrack(first); }}><Play size={17} /> Putar</button>
                   <button className="btn-ghost shuffle-play" disabled={!shufflePool.length} onClick={() => playShuffle()}><Shuffle size={17} /> Shuffle Play</button>
-                  <button className="btn-ghost" disabled={!visible.length} onClick={() => { setExcludedGenres([]); playShuffle([]); }}>Play All</button>
+                  <button className="btn-ghost shuffle-filter" title="Filter genre shuffle" aria-label="Filter genre shuffle" onClick={() => setDialog({ kind: 'exclude' })}><Filter size={17} />{excludedGenres.length > 0 && <span className="filter-badge">{excludedGenres.length}</span>}</button>
                 </div>
-                <div className="genre-exclude">
-                  <small>Exclude dari shuffle:</small>
-                  {allGenres.map((g) => <button key={g} className={excludedGenres.includes(g) ? 'on' : ''} onClick={() => setExcludedGenres((x) => x.includes(g) ? x.filter((y) => y !== g) : [...x, g])}>{g}</button>)}
-                  <small>{shufflePool.length}/{visible.length} lagu masuk shuffle</small>
-                </div>
+                <small className="shuffle-count">{shufflePool.length}/{visible.length} lagu masuk shuffle{excludedGenres.length ? ` · exclude ${excludedGenres.join(', ')}` : ''}</small>
               </div>
             </div>
             <div className="rows">
@@ -853,9 +850,17 @@ export default function App() {
       {dialog && dialog.kind !== 'cover' && (
         <div className="overlay" onClick={() => setDialog(null)}>
           <div className="dialog" onClick={(e) => e.stopPropagation()}>
-            {dialog.kind === 'genre' && dialog.track ? <>
+            {dialog.kind === 'exclude' ? <>
+              <h2>Exclude dari shuffle</h2>
+              <p className="sub">Genre yang dipilih tidak ikut Shuffle Play. Putar tetap memainkan semua.</p>
+              <div className="exclude-list">{allGenres.map((g) => { const Icon = GENRE_ICONS[g] || Music2; const on = excludedGenres.includes(g); const count = tracks.filter((t) => t.genre === g).length; return <button key={g} className={on ? 'on' : ''} onClick={() => setExcludedGenres((x) => on ? x.filter((y) => y !== g) : [...x, g])}><Icon size={18} /><span>{g}</span><small>{count} lagu</small>{on && <Check size={16} />}</button>; })}</div>
+              <div className="dialog-actions">
+                <button className="btn-ghost" onClick={() => setExcludedGenres([])}>Reset</button>
+                <button className="btn-primary" onClick={() => setDialog(null)}>Selesai</button>
+              </div>
+            </> : dialog.kind === 'genre' && dialog.track ? <>
               <h2>Genre — {dialog.track.title}</h2>
-              <div className="genre-presets">{GENRE_PRESETS.map((g) => <button key={g} className={nameInput === g ? 'on' : ''} onClick={() => setNameInput(g)}>{g}</button>)}</div>
+              <div className="genre-presets">{GENRE_PRESETS.map((g) => { const Icon = GENRE_ICONS[g] || Music2; return <button key={g} className={nameInput === g ? 'on' : ''} onClick={() => setNameInput(g)}><Icon size={15} /> {g}</button>; })}</div>
               <input autoFocus value={nameInput} placeholder="Genre custom…" maxLength={40} onChange={(e) => setNameInput(e.target.value)} />
               <div className="dialog-actions">
                 <button className="btn-ghost" onClick={() => { saveGenre(dialog.track!, ''); setDialog(null); }}>Hapus genre</button>
