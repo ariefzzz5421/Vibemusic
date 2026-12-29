@@ -225,20 +225,21 @@ h1{font-family:'Space Grotesk',sans-serif;margin:0}
 .filter-badge{background:var(--accent);color:var(--accent-ink);border-radius:999px;min-width:20px;height:20px;display:inline-grid;place-items:center;font-size:12px;font-weight:800;padding:0 6px}
 .hero .song-count{color:var(--text);font-size:22px;font-weight:800;line-height:1;margin:0 0 14px;font-variant-numeric:tabular-nums}
 
-/* Phone playlist header: cover + title, count in its own centered space,
-   then one tidy Putar / Shuffle Play / filter row. */
+/* Phone playlist header: cover + title, Putar / Shuffle Play / filter row
+   directly under the title and logo, then the song count bigger and bold
+   in its own centered space below the buttons. */
 @media(max-width:760px){
   .page{padding:18px 16px 32px}
   .search-wrap{max-width:none}
-  .hero{display:grid;grid-template-columns:104px minmax(0,1fr);grid-template-areas:'art kicker' 'art title' 'count count' 'actions actions';column-gap:16px;row-gap:8px;align-items:center;margin:22px 0 18px}
+  .hero{display:grid;grid-template-columns:104px minmax(0,1fr);grid-template-areas:'art kicker' 'art title' 'actions actions' 'count count';column-gap:16px;row-gap:8px;align-items:center;margin:22px 0 18px}
   .hero .pl-cover,.hero .skel-hero{grid-area:art;width:104px!important;height:104px!important}
   .hero-copy{display:contents}
   .hero-kicker{grid-area:kicker;align-self:end}
   .hero-title{grid-area:title;align-self:start;font-size:clamp(32px,10vw,40px);line-height:1.04;margin:0;overflow-wrap:anywhere}
-  .hero .song-count,.hero .song-count-skel{grid-area:count;justify-self:center;text-align:center;margin:6px 0 2px;padding:8px 0 2px}
-  .hero .song-count{font-size:26px}
+  .hero .song-count,.hero .song-count-skel{grid-area:count;justify-self:center;text-align:center;margin:4px 0 2px;padding:10px 0 4px}
+  .hero .song-count{font-size:34px;font-weight:900;letter-spacing:.01em}
   .hero .song-count-skel{width:64px}
-  .hero-actions{grid-area:actions;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr) 48px;gap:8px;width:100%}
+  .hero-actions{grid-area:actions;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr) 48px;gap:8px;width:100%;margin-top:6px}
   .hero-actions button{min-height:46px;justify-content:center;white-space:nowrap;padding:10px 12px}
   .hero-actions .shuffle-filter{padding:10px 0}
   .row{gap:9px;padding:8px 2px}
