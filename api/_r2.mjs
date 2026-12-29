@@ -14,7 +14,7 @@ export const MUSIC_PREFIX = 'VibeMusic/';
 const META_KEY = 'vibe-music/library.json';
 const AUDIO_EXT = /\.(mp3|m4a|wav)$/i;
 const COVER_EXT = /\.(jpe?g|png|webp)$/i;
-const CONTENT_TYPES = { mp3:'audio/mpeg', m4a:'audio/mp4', wav:'audio/wav', jpg:'image/jpeg', jpeg:'image/jpeg', png:'image/png', webp:'image/webp' };
+const CONTENT_TYPES = { mp3:'audio/mpeg', m4a:'audio/mp4', wav:'audio/wav', jpg:'image/jpeg', jpeg:'image/jpeg', png:'image/png', webp:'image/webp', gif:'image/gif' };
 export const contentTypeForKey = (key, fallback='application/octet-stream') => CONTENT_TYPES[String(key).split('.').at(-1)?.toLowerCase()] || fallback;
 
 const accountId = () => process.env.R2_ACCOUNT_ID || '';

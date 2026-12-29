@@ -39,7 +39,7 @@ export default async function handler(req, res) {
       if (size > 100 * 1024 * 1024) return json(res, 400, { error: 'File maks 100 MB.' });
     } else {
       if (!(IMAGE_TYPES.has(requestedType) || IMAGE_TYPES.has(contentType))) return json(res, 400, { error: 'Cover harus gambar JPEG, PNG, WebP, atau GIF.' });
-      if (size > 10 * 1024 * 1024) return json(res, 400, { error: 'Gambar maks 10 MB.' });
+      if (size < 1 || size > 10 * 1024 * 1024) return json(res, 400, { error: 'Gambar kosong atau di atas 10 MB.' });
     }
 
     const key = kind === 'cover'

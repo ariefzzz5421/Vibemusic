@@ -1,6 +1,6 @@
 import { authed, body, json } from './_lib.mjs';
-import { deleteObject, keyFromTrack, publicObjectUrl, r2Ready, readLibrary, writeMeta } from './_r2.mjs';
-import { findArtwork } from './_artwork.mjs';
+import { deleteObject, keyFromTrack, publicObjectUrl, putObject, r2Ready, readLibrary, writeMeta } from './_r2.mjs';
+import { extractEmbeddedArtwork, findArtwork } from './_artwork.mjs';
 
 // GET  -> { storageReady, r2Ready, tracks (R2 VibeMusic/), playlists }
 // POST { action, ... } -> playlist create/rename/delete/add/remove,
@@ -38,8 +38,18 @@ export default async function handler(req, res) {
         audio_url: publicObjectUrl(key), artwork_url: b.artworkUrl || existing?.artwork_url || null,
         created_at: existing?.created_at || now, folder: existing?.folder || 'My Music',
       };
+      // Embedded cover from the uploaded file itself wins over iTunes,
+      // including when replacing a broken file under the same name.
+      try {
+        const embedded = await extractEmbeddedArtwork(track);
+        if (embedded) {
+          const coverKey = `VibeMusic/covers/${track.id}.${embedded.ext}`;
+          const up = await putObject({ key: coverKey, body: embedded.data, contentType: embedded.mime });
+          track.artwork_url = up.url; track.artwork_source = 'embedded'; track.artwork_check_v = null;
+        }
+      } catch {}
       if (!track.artwork_url) {
-        try { const r = await findArtwork(track); if (r) { track.artwork_url = r.artwork_url; if (r.album) track.album = r.album; } } catch {}
+        try { const r = await findArtwork(track); if (r) { track.artwork_url = r.artwork_url; track.artwork_source = 'itunes'; if (r.album) track.album = r.album; } } catch {}
       }
       meta.tracks = [track, ...meta.tracks.filter((x) => x.id !== track.id && x.key !== key)];
       await writeMeta(meta);
@@ -49,7 +59,9 @@ export default async function handler(req, res) {
       const key = String(b.key || '').replace(/^\/+/, '');
       const t = meta.tracks.find((x) => x.id === b.id || (key && x.key === key));
       if (!t) return json(res, 404, { error: 'Lagu tidak ditemukan.' });
-      const genre = String(b.genre || '').trim().slice(0, 40);
+      const rawGenre = String(b.genre || '').trim().slice(0, 40);
+      const genre = ['Orchestra','Dangdut','Pop','Rock','Pop Rock','Metal','Jazz','Classical','EDM','Hip-Hop','Anime','Instrumental','Lainnya']
+        .find((g) => g.toLowerCase() === rawGenre.toLowerCase()) || rawGenre;
       t.genre = genre || null;
       await writeMeta(meta);
       return json(res, 200, { track: t, ...meta });
@@ -65,12 +77,16 @@ export default async function handler(req, res) {
         ? clientKey : keyFromTrack(t);
       // Delete the R2 object FIRST and surface failures: swallowing the
       // error here is what made deletes silently not stick.
+      if (!key && !t) return json(res, 404, { error: 'Lagu tidak ditemukan.' });
       if (key) {
         try { await deleteObject(key); }
         catch (error) {
           return json(res, 502, { error: `Cloudflare R2 menolak menghapus ${key}: ${error.message || 'unknown error'}` });
         }
       }
+      // Best-effort: remove the extracted embedded cover with the track.
+      const coverMatch = /\/(VibeMusic\/covers\/[^/?#]+)$/.exec(t?.artwork_url || '');
+      if (coverMatch && t?.artwork_source === 'embedded') { try { await deleteObject(decodeURIComponent(coverMatch[1])); } catch {} }
       meta.tracks = meta.tracks.filter((x) => x.id !== b.id && (!key || x.key !== key));
       meta.playlists.forEach((p) => { p.track_ids = p.track_ids.filter((id) => id !== b.id); });
       await writeMeta(meta);

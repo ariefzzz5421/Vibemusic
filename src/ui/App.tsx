@@ -8,6 +8,11 @@ type Playlist = { id: string; name: string; created_at: string; is_default: numb
 const BUILD_TAG = 'v2026.12.29';
 const GENRE_ICONS: Record<string, typeof Music2> = { Orchestra: AudioLines, Dangdut: Drum, Pop: Mic, Rock: Guitar, 'Pop Rock': Guitar, Metal: Zap, Jazz: Piano, Classical: Piano, EDM: Disc3, 'Hip-Hop': Headphones, Anime: Sparkles, Instrumental: Waves, Lainnya: ListMusic };
 const GENRE_PRESETS = ['Orchestra','Dangdut','Pop','Rock','Pop Rock','Metal','Jazz','Classical','EDM','Hip-Hop','Anime','Instrumental','Lainnya'];
+function GenreIcon({ genre, size = 13 }: { genre?: string | null; size?: number }) {
+  const key = genre ? Object.keys(GENRE_ICONS).find((g) => g.toLowerCase() === genre.trim().toLowerCase()) : undefined;
+  const Icon = (key && GENRE_ICONS[key]) || Music2;
+  return <Icon size={size} aria-hidden="true" />;
+}
 const shuffled = <T,>(list: T[]) => { const a=[...list]; for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1)); [a[i],a[j]]=[a[j],a[i]];} return a; };
 const LIBRARY_CACHE_KEY = 'vibemusic_tracks_cache_v1';
 const stamp = (s: number) => Number.isFinite(s) && s > 0 ? `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}` : '0:00';
@@ -21,9 +26,11 @@ const initials = (s: string) => s.split(/\s+/).map((x) => x[0]).join('').slice(0
 const hue = (s: string) => [...s].reduce((a, c) => a + c.charCodeAt(0) * 7, 0) % 360;
 
 function Cover({ track, size = 48 }: { track: Track; size?: number }) {
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const showArt = track.artwork_url && failedUrl !== track.artwork_url;
   return (
     <div className="cover" style={{ width: size, height: size, background: `linear-gradient(135deg,hsl(${hue(track.title)} 55% 32%),hsl(${(hue(track.title) + 60) % 360} 60% 18%))` }}>
-      {track.artwork_url ? <img src={track.artwork_url} alt="" loading="lazy" decoding="async" onError={(e) => e.currentTarget.remove()} /> : <span>{initials(track.title)}</span>}
+      {showArt ? <img src={track.artwork_url!} alt="" loading="lazy" decoding="async" onError={() => setFailedUrl(track.artwork_url)} /> : <span>{initials(track.title)}</span>}
     </div>
   );
 }
@@ -159,7 +166,7 @@ export default function App() {
   const [activeId, setActiveId] = useState('default'); const [query, setQuery] = useState(''); const [searchFocus, setSearchFocus] = useState(false);
   const [current, setCurrent] = useState<Track | null>(null); const [playing, setPlaying] = useState(false);
   const [duration, setDuration] = useState(0); const [position, setPosition] = useState(0); const [volume, setVolume] = useState(0.8);
-  const [shuffle, setShuffle] = useState(false); const [shuffleOrder, setShuffleOrder] = useState<string[]>([]); const [excludedGenres, setExcludedGenres] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem('vibemusic_excluded_genres') || '[]'); } catch { return []; } }); const [bufferingId, setBufferingId] = useState<string | null>(null); const [repeat, setRepeat] = useState<'off' | 'all' | 'one'>('off');
+  const [shuffle, setShuffle] = useState(false); const [shuffleOrder, setShuffleOrder] = useState<string[]>([]); const [excludedGenres, setExcludedGenres] = useState<string[]>(() => { try { const v = JSON.parse(localStorage.getItem('vibemusic_excluded_genres') || '[]'); return Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []; } catch { return []; } }); const [bufferingId, setBufferingId] = useState<string | null>(null); const [repeat, setRepeat] = useState<'off' | 'all' | 'one'>('off');
   const [notice, setNotice] = useState(''); const [error, setError] = useState(''); const [busy, setBusy] = useState(false);
   const [dialog, setDialog] = useState<null | { kind: 'create' | 'rename' | 'add' | 'cover' | 'genre' | 'exclude'; playlist?: Playlist; track?: Track }>(null);
   const [nowOpen, setNowOpen] = useState(false); const [dragY, setDragY] = useState(0);
@@ -285,7 +292,10 @@ export default function App() {
           }).catch(() => null);
           if (!result) break;
           if (result.matched?.length) matchedAny = true;
-          if (!result.remaining) break;
+          // Errors leave tracks unchecked for a later session; if a whole
+          // batch made no progress, stop instead of retrying it 10 times.
+          if (!result.remaining || (!result.matched?.length && !(result as { missed?: unknown[] }).missed?.length)) break;
+          if (!result.matched?.length) break;
         }
         if (matchedAny) await load(true);
       })();
@@ -383,11 +393,16 @@ export default function App() {
     setPlaylists(nextPlaylists);
     writeCache(nextTracks, nextPlaylists);
     setError('');
+    const wasCurrent = current?.id === t.id;
+    const prevShuffleOrder = shuffleOrder;
+    if (wasCurrent) { wantPlayRef.current = null; playSeqRef.current += 1; audio.current?.pause(); setPlaying(false); setBufferingId(null); }
+    setShuffleOrder((o) => o.filter((id) => id !== t.id));
     post({ action: 'track:delete', id: t.id, key: t.key })
-      .then(() => flash('Lagu dihapus.'))
+      .then(() => { if (wasCurrent) { setCurrent(null); setPosition(0); setDuration(0); setNowOpen(false); if (audio.current) { audio.current.removeAttribute('src'); delete audio.current.dataset.trackId; } } flash('Lagu dihapus.'); })
       .catch((e) => {
         setTracks(prevTracks);
         setPlaylists(prevPlaylists);
+        setShuffleOrder(prevShuffleOrder);
         writeCache(prevTracks, prevPlaylists);
         setError(`Gagal menghapus "${t.title}" dari Cloudflare R2: ${(e as Error).message}`);
       });
@@ -396,7 +411,7 @@ export default function App() {
   const saveGenre = (t: Track, genre: string) => {
     const prev = tracks;
     const next = tracks.map((x) => x.id === t.id ? { ...x, genre: genre || null } : x);
-    setTracks(next); writeCache(next, playlists);
+    setTracks(next); writeCache(next, playlists); if (current?.id === t.id) setCurrent({ ...current, genre: genre || null });
     post({ action: 'track:genre', id: t.id, key: t.key, genre })
       .then(() => flash(genre ? `Genre ${t.title}: ${genre}` : `Genre ${t.title} dihapus.`))
       .catch((e) => { setTracks(prev); writeCache(prev, playlists); setError((e as Error).message); });
@@ -410,6 +425,7 @@ export default function App() {
   }, [tracks, active, query]);
   const suggestions = useMemo(() => query.trim() ? visible.slice(0, 6) : tracks.slice(0, 5), [query, visible, tracks]);
 
+  const healthy = (t: Track) => !t.broken && !(t.size !== null && t.size !== undefined && t.size < 1024);
   const queue = useMemo(() => {
     if (shuffle && shuffleOrder.length) {
       const byId = new Map(tracks.map((t) => [t.id, t]));
@@ -417,12 +433,20 @@ export default function App() {
       const i = ordered.findIndex((t) => t.id === current?.id);
       return i < 0 ? ordered : [...ordered.slice(i + 1), ...ordered.slice(0, i)];
     }
-    if (!current || !visible.length) return visible;
-    const i = visible.findIndex((t) => t.id === current.id);
-    return i < 0 ? visible : [...visible.slice(i + 1), ...visible.slice(0, i)];
+    const list = visible.filter(healthy);
+    if (!current || !list.length) return list;
+    const i = list.findIndex((t) => t.id === current.id);
+    return i < 0 ? list : [...list.slice(i + 1), ...list.slice(0, i)];
   }, [visible, current, shuffle, shuffleOrder, tracks]);
-  const healthy = (t: Track) => !t.broken && !(t.size !== null && t.size !== undefined && t.size < 1024);
-  const shufflePool = useMemo(() => visible.filter((t) => healthy(t) && !(t.genre && excludedGenres.includes(t.genre))), [visible, excludedGenres]);
+  const isExcluded = useCallback((genre?: string | null) => !!genre && excludedGenres.some((g) => g.trim().toLowerCase() === genre.trim().toLowerCase()), [excludedGenres]);
+  const shufflePool = useMemo(() => visible.filter((t) => healthy(t) && !isExcluded(t.genre)), [visible, isExcluded]);
+  // Excluding a genre mid-shuffle prunes the running queue too (the song
+  // already playing is allowed to finish).
+  useEffect(() => {
+    setShuffleOrder((o) => o.filter((id) => id === current?.id || !isExcluded(tracks.find((t) => t.id === id)?.genre)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [excludedGenres]);
+  useEffect(() => { if (audio.current) audio.current.volume = volume; }, [volume]);
   const allGenres = useMemo(() => [...new Set([...GENRE_PRESETS, ...tracks.map((t) => t.genre).filter(Boolean) as string[]])], [tracks]);
   // Single playback entry point. Order matters on iOS Safari and Android
   // Chrome alike:
@@ -446,6 +470,10 @@ export default function App() {
     if (el.dataset.trackId !== t.id || !el.src) {
       el.dataset.trackId = t.id;
       el.src = t.audio_url;
+    } else if (el.error) {
+      // Same track after a failed load: play() alone will not retry the
+      // resource, reload it first (attempt() retries cover the abort).
+      el.load();
     }
     const attempt = (retriesLeft: number) => {
       if (!isCurrent()) return;
@@ -501,7 +529,7 @@ export default function App() {
       }, 9000);
     }, 7000);
   };
-  const playTrack = (t: Track, openRoom = false) => {
+  const playTrack = (t: Track, openRoom = false, force = false) => {
     if (t.broken || (t.size !== null && t.size !== undefined && t.size < 1024)) {
       // Truncated upload in R2 (e.g. a 4-byte ID3 header): no player fix
       // can play it. Say exactly that instead of a stuck 0:00 pause icon.
@@ -510,7 +538,7 @@ export default function App() {
       setError(`File "${t.title}" di R2 rusak (${t.size ?? 0} byte, terpotong saat upload). Upload ulang file aslinya lewat halaman Upload.`);
       return;
     }
-    if (current?.id === t.id) { if (openRoom) setNowOpen(true); else toggle(); return; }
+    if (current?.id === t.id && !force) { if (openRoom) setNowOpen(true); else toggle(); return; }
     // Start audio inside the gesture BEFORE any state update re-renders.
     startPlayback(t);
     setCurrent(t); setPosition(0); setDuration(0); setError('');
@@ -523,16 +551,17 @@ export default function App() {
     else startPlayback(current);
   };
   const playShuffle = (exclude = excludedGenres) => {
-    const pool = visible.filter((t) => healthy(t) && !(t.genre && exclude.includes(t.genre)));
+    const pool = visible.filter((t) => healthy(t) && !(t.genre && exclude.some((g) => g.trim().toLowerCase() === t.genre!.trim().toLowerCase())));
     if (!pool.length) { setError('Tidak ada lagu tersisa untuk shuffle — semua genre ter-exclude atau file rusak.'); return; }
     const order = shuffled(pool);
     setShuffle(true); setShuffleOrder(order.map((t) => t.id)); setError('');
-    playTrack(order[0]);
+    playTrack(order[0], false, true);
     flash(`Shuffle ${order.length} lagu${exclude.length ? ` · exclude ${exclude.join(', ')}` : ''}`);
   };
   const toggleShuffle = () => {
     if (shuffle) { setShuffle(false); setShuffleOrder([]); return; }
     const pool = shufflePool.filter((t) => t.id !== current?.id);
+    if (!pool.length && !current) { setError('Tidak ada lagu tersisa untuk shuffle — semua genre ter-exclude atau file rusak.'); return; }
     setShuffle(true);
     setShuffleOrder([...(current ? [current.id] : []), ...shuffled(pool).map((t) => t.id)]);
   };
@@ -547,23 +576,25 @@ export default function App() {
           const order = shuffled(ordered.filter((t) => t.id !== current?.id));
           const nextOrder = [...order, ...(current ? [current] : [])];
           setShuffleOrder(nextOrder.map((t) => t.id));
-          if (order[0]) playTrack(order[0]);
+          if (order[0]) playTrack(order[0], false, true);
           return;
         }
         const next = ordered[(i + dir + ordered.length) % ordered.length];
-        if (next) playTrack(next);
+        if (next) playTrack(next, false, true);
         return;
       }
     }
-    if (!visible.length) return;
-    const i = visible.findIndex((t) => t.id === current?.id);
-    const next = visible[(i + dir + visible.length) % visible.length];
-    if (next) playTrack(next);
+    const list = visible.filter(healthy);
+    if (!list.length) return;
+    const i = list.findIndex((t) => t.id === current?.id);
+    const next = list[(i + dir + list.length) % list.length];
+    if (next) playTrack(next, false, true);
   };
   const onEnded = () => {
     if (repeat === 'one' && audio.current && current) { audio.current.currentTime = 0; startPlayback(current); return; }
-    const i = visible.findIndex((t) => t.id === current?.id);
-    if (repeat === 'off' && i === visible.length - 1 && !shuffle) { setPlaying(false); return; }
+    const list = visible.filter(healthy);
+    const i = list.findIndex((t) => t.id === current?.id);
+    if (repeat === 'off' && !shuffle && (i < 0 || i === list.length - 1)) { setPlaying(false); return; }
     step(1);
   };
   useEffect(() => {
@@ -586,7 +617,7 @@ export default function App() {
       ms.playbackState = playing ? 'playing' : 'paused';
     } catch { /* lock-screen controls unavailable; playback unaffected */ }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playing, current, visible]);
+  }, [playing, current, visible, shuffle, shuffleOrder, repeat, excludedGenres, tracks]);
   const submitPin = async () => {
     setPinErr('');
     try { await api('/api/auth', { method: 'POST', body: JSON.stringify({ pin }) }); setAuthed(true); setPin(''); }
@@ -594,16 +625,26 @@ export default function App() {
   };
   const doUpload = async () => {
     if (!files.length) return;
+    const names = files.map((f) => f.name.toLowerCase());
+    if (new Set(names).size !== names.length) { setError('Ada nama file yang sama dalam pilihan — upload satu per satu agar tidak saling menimpa.'); return; }
+    const invalid = files.find((f) => !/\.(mp3|m4a|wav)$/i.test(f.name) || f.size < 1024 || f.size > 100 * 1024 * 1024);
+    if (invalid) { setError(`"${invalid.name}" tidak valid — hanya MP3/M4A/WAV, 1 KB–100 MB.`); return; }
     setBusy(true); setError('');
+    const pending = [...files];
     try {
-      for (const f of files) {
+      while (pending.length) {
+        const f = pending[0];
         const clean = f.name.replace(/\.[^.]+$/, '').replace(/[_]+/g, ' ').trim().replace(/^\d{1,3}\s*(?:[-–—._)]\s*)+/, '').trim();
-        const parts = clean.split(/\s+-\s+/, 2);
-        const uploaded = await uploadToR2(f, 'audio', setUploadPct);
-        await act({ action: 'track:add', key: uploaded.key, url: uploaded.url, title: parts.length > 1 ? parts[1] : clean, artist: parts.length > 1 ? parts[0] : 'Unknown artist' });
+        const sep = clean.indexOf(' - ');
+        const uploaded = await uploadToR2(f, 'audio', (pct) => setUploadPct(Math.round(((files.length - pending.length) + pct / 100) / files.length * 100)));
+        await post({ action: 'track:add', key: uploaded.key, url: uploaded.url, title: sep > 0 ? clean.slice(sep + 3) : clean, artist: sep > 0 ? clean.slice(0, sep) : 'Unknown artist' });
+        pending.shift();
+        setFiles([...pending]);
       }
-      setFiles([]); setUploadPct(null); flash('Upload selesai — lagu langsung masuk library.'); nav('/');
-    } catch (e) { setError((e as Error).message); }
+      setUploadPct(null); flash('Upload selesai — lagu langsung masuk library.');
+      await load(true).catch(() => flash('Upload selesai — refresh library untuk melihat lagu baru.'));
+      nav('/');
+    } catch (e) { setError((e as Error).message); setFiles([...pending]); }
     finally { setBusy(false); setUploadPct(null); }
   };
 
@@ -631,7 +672,7 @@ export default function App() {
       <span className="row-idx">{bufferingId === t.id ? <WaveBars label="Memuat lagu" /> : current?.id === t.id && playing ? <AudioLines size={16} className="eq" /> : i + 1}</span>
       <Cover track={t} />
       <div className="row-meta"><strong>{t.title}</strong><span>{t.artist}</span></div>
-      <button className={`genre-chip ${t.genre ? '' : 'genre-empty'}`} title="Edit genre" onClick={(e) => { e.stopPropagation(); setNameInput(t.genre || ''); setDialog({ kind: 'genre', track: t }); }}>{t.genre || '+ Genre'}</button>
+      <button className={`genre-chip ${t.genre ? '' : 'genre-empty'}`} title="Edit genre" onClick={(e) => { e.stopPropagation(); setNameInput(t.genre || ''); setDialog({ kind: 'genre', track: t }); }}>{t.genre ? <><GenreIcon genre={t.genre} /><span>{t.genre}</span></> : <><Plus size={13} aria-hidden="true" /><span>Genre</span></>}</button>
       <span className="row-folder">{t.broken ? <em className="row-broken">File rusak</em> : t.folder}</span>
       <button className="icon-btn" title="Tambah ke playlist" onClick={(e) => { e.stopPropagation(); setDialog({ kind: 'add', track: t }); }}><Plus size={18} /></button>
       {(t.key || t.id.startsWith('up_') || t.id.startsWith('r2_')) && <button className="icon-btn danger" title="Hapus lagu" onClick={(e) => { e.stopPropagation(); if (confirm(`Hapus "${t.title}"?`)) deleteTrack(t); }}><Trash2 size={17} /></button>}
@@ -667,13 +708,13 @@ export default function App() {
             <h1>Upload musik</h1>
             <p className="sub">File MP3/M4A/WAV tersimpan di Cloudflare R2 folder VibeMusic/ dan otomatis terdeteksi di library — langsung bisa diputar, tanpa redeploy.</p>
             <div className="drop" onClick={() => fileRef.current?.click()} onDragOver={(e) => e.preventDefault()}
-              onDrop={(e) => { e.preventDefault(); setFiles([...e.dataTransfer.files].filter((f) => f.type.startsWith('audio'))); }}>
+              onDrop={(e) => { e.preventDefault(); setFiles([...e.dataTransfer.files].filter((f) => /\.(mp3|m4a|wav)$/i.test(f.name) || f.type.startsWith('audio'))); }}>
               <Upload size={34} />
               <strong>{files.length ? `${files.length} file dipilih` : 'Ketuk atau jatuhkan file audio'}</strong>
               <span>MP3 · M4A · WAV — maks 100 MB/file</span>
               {files.map((f) => <span key={f.name} className="file-chip"><Music2 size={14} /> {f.name}</span>)}
             </div>
-            <input ref={fileRef} type="file" accept=".mp3,.m4a,.wav,audio/mpeg,audio/mp4,audio/x-m4a,audio/wav" multiple hidden onChange={(e) => setFiles([...(e.target.files || [])])} />
+            <input ref={fileRef} type="file" accept=".mp3,.m4a,.wav,audio/mpeg,audio/mp4,audio/x-m4a,audio/wav" multiple hidden onChange={(e) => { setFiles([...(e.target.files || [])]); e.target.value = ''; }} />
             {uploadPct !== null && <div className="progress"><div style={{ width: `${uploadPct}%` }} /><span>{uploadPct}%</span></div>}
             <button className="btn-primary big" disabled={!files.length || busy || !storageReady} onClick={doUpload}>{busy ? 'Mengunggah…' : 'Upload ke library'}</button>
             {!storageReady && <p className="sub">Cloudflare R2 belum terhubung — selesaikan setup env di banner atas dulu.</p>}
@@ -726,7 +767,7 @@ export default function App() {
               <div className="hero-copy"><small className="hero-kicker">{active?.is_album ? 'ALBUM' : 'PLAYLIST'}</small><h1 className="hero-title">{query ? `Hasil "${query}"` : active?.name || 'My Music'}</h1>
                 {initialLoading ? <div className="skel skel-line short song-count-skel" aria-hidden="true" /> : <p className="song-count" aria-label={`${visible.length} lagu`}>{visible.length}</p>}
                 <div className="hero-actions">
-                  <button className="btn-primary" disabled={!visible.length} onClick={() => { setShuffle(false); setShuffleOrder([]); const first = visible.find(healthy); if (first) playTrack(first); }}><Play size={17} /> Putar</button>
+                  <button className="btn-primary" disabled={!visible.length} onClick={() => { setShuffle(false); setShuffleOrder([]); const first = visible.find(healthy); if (first) playTrack(first, false, true); }}><Play size={17} /> Putar</button>
                   <button className="btn-ghost shuffle-play" disabled={!shufflePool.length} onClick={() => playShuffle()}><Shuffle size={17} /> Shuffle Play</button>
                   <button className="btn-ghost shuffle-filter" title="Filter genre shuffle" aria-label="Filter genre shuffle" onClick={() => setDialog({ kind: 'exclude' })}><Filter size={17} />{excludedGenres.length > 0 && <span className="filter-badge">{excludedGenres.length}</span>}</button>
                 </div>
