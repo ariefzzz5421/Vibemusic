@@ -723,14 +723,13 @@ export default function App() {
             </div>
             <div className="hero">
               {initialLoading ? <div className="skel skel-hero" aria-hidden="true" /> : <PlaylistCover playlist={active} size={150} radius={14} />}
-              <div><small>{active?.is_album ? 'ALBUM' : 'PLAYLIST'}</small><h1>{query ? `Hasil "${query}"` : active?.name || 'My Music'}</h1>
-                {initialLoading ? <div className="skel skel-line short" aria-hidden="true" /> : <p>{visible.length} lagu</p>}
+              <div className="hero-copy"><small className="hero-kicker">{active?.is_album ? 'ALBUM' : 'PLAYLIST'}</small><h1 className="hero-title">{query ? `Hasil "${query}"` : active?.name || 'My Music'}</h1>
+                {initialLoading ? <div className="skel skel-line short song-count-skel" aria-hidden="true" /> : <p className="song-count" aria-label={`${visible.length} lagu`}>{visible.length}</p>}
                 <div className="hero-actions">
                   <button className="btn-primary" disabled={!visible.length} onClick={() => { setShuffle(false); setShuffleOrder([]); const first = visible.find(healthy); if (first) playTrack(first); }}><Play size={17} /> Putar</button>
                   <button className="btn-ghost shuffle-play" disabled={!shufflePool.length} onClick={() => playShuffle()}><Shuffle size={17} /> Shuffle Play</button>
                   <button className="btn-ghost shuffle-filter" title="Filter genre shuffle" aria-label="Filter genre shuffle" onClick={() => setDialog({ kind: 'exclude' })}><Filter size={17} />{excludedGenres.length > 0 && <span className="filter-badge">{excludedGenres.length}</span>}</button>
                 </div>
-                <small className="shuffle-count">{shufflePool.length}/{visible.length} lagu masuk shuffle{excludedGenres.length ? ` · exclude ${excludedGenres.join(', ')}` : ''}</small>
               </div>
             </div>
             <div className="rows">
