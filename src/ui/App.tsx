@@ -2,10 +2,12 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AudioLines, Check, ChevronDown, Crown, Disc3, Drum, Flame, FolderPlus, Guitar, Headphones, Heart, Home, ImagePlus, Library, ListMusic, ListOrdered, Lock, LogOut, Mic, Moon, Music2, Palette, Pause, Pencil, Piano, Play, Plus, Radio, Repeat, Repeat1, Search, Shuffle, SkipBack, SkipForward, Sparkles, Star, Sun, Trash2, Upload, RefreshCw, Volume2, VolumeX, Waves, X, Zap } from 'lucide-react';
 import VibeLogoMark from './VibeLogoMark';
 
-type Track = { id: string; key?: string; title: string; artist: string; audio_url: string; artwork_url: string | null; album?: string | null; created_at: string; folder: string; size?: number | null; broken?: boolean };
+type Track = { id: string; key?: string; title: string; artist: string; audio_url: string; artwork_url: string | null; album?: string | null; created_at: string; folder: string; size?: number | null; broken?: boolean; genre?: string | null };
 type CoverChoice = { kind: 'icon'; icon: string; hue: number } | { kind: 'image'; url: string };
 type Playlist = { id: string; name: string; created_at: string; is_default: number; is_album?: number; track_ids: string[]; track_count?: number; cover?: CoverChoice | null };
-const BUILD_TAG = 'v2026.12.23d';
+const BUILD_TAG = 'v2026.12.29';
+const GENRE_PRESETS = ['Orchestra','Dangdut','Pop','Rock','Pop Rock','Metal','Jazz','Classical','EDM','Hip-Hop','Anime','Instrumental','Lainnya'];
+const shuffled = <T,>(list: T[]) => { const a=[...list]; for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1)); [a[i],a[j]]=[a[j],a[i]];} return a; };
 const LIBRARY_CACHE_KEY = 'vibemusic_tracks_cache_v1';
 const stamp = (s: number) => Number.isFinite(s) && s > 0 ? `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}` : '0:00';
 const audioErrorMessage = (code?: number) => code === 1 ? 'Pemutaran dibatalkan.' : code === 2 ? 'Koneksi audio terputus. Coba lagi.' : code === 3 ? 'Format audio tidak bisa didekode browser ini.' : code === 4 ? 'Sumber audio tidak didukung atau tidak ditemukan di R2.' : 'Audio gagal diputar. Coba refresh library di halaman Playlists lalu putar lagi.';
@@ -156,9 +158,9 @@ export default function App() {
   const [activeId, setActiveId] = useState('default'); const [query, setQuery] = useState(''); const [searchFocus, setSearchFocus] = useState(false);
   const [current, setCurrent] = useState<Track | null>(null); const [playing, setPlaying] = useState(false);
   const [duration, setDuration] = useState(0); const [position, setPosition] = useState(0); const [volume, setVolume] = useState(0.8);
-  const [shuffle, setShuffle] = useState(false); const [repeat, setRepeat] = useState<'off' | 'all' | 'one'>('off');
+  const [shuffle, setShuffle] = useState(false); const [shuffleOrder, setShuffleOrder] = useState<string[]>([]); const [excludedGenres, setExcludedGenres] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem('vibemusic_excluded_genres') || '[]'); } catch { return []; } }); const [bufferingId, setBufferingId] = useState<string | null>(null); const [repeat, setRepeat] = useState<'off' | 'all' | 'one'>('off');
   const [notice, setNotice] = useState(''); const [error, setError] = useState(''); const [busy, setBusy] = useState(false);
-  const [dialog, setDialog] = useState<null | { kind: 'create' | 'rename' | 'add' | 'cover'; playlist?: Playlist; track?: Track }>(null);
+  const [dialog, setDialog] = useState<null | { kind: 'create' | 'rename' | 'add' | 'cover' | 'genre'; playlist?: Playlist; track?: Track }>(null);
   const [nowOpen, setNowOpen] = useState(false); const [dragY, setDragY] = useState(0);
   const touchY = useRef<number | null>(null);
   const [nameInput, setNameInput] = useState('');
@@ -390,6 +392,15 @@ export default function App() {
       });
   };
 
+  const saveGenre = (t: Track, genre: string) => {
+    const prev = tracks;
+    const next = tracks.map((x) => x.id === t.id ? { ...x, genre: genre || null } : x);
+    setTracks(next); writeCache(next, playlists);
+    post({ action: 'track:genre', id: t.id, key: t.key, genre })
+      .then(() => flash(genre ? `Genre ${t.title}: ${genre}` : `Genre ${t.title} dihapus.`))
+      .catch((e) => { setTracks(prev); writeCache(prev, playlists); setError((e as Error).message); });
+  };
+  useEffect(() => { try { localStorage.setItem('vibemusic_excluded_genres', JSON.stringify(excludedGenres)); } catch {} }, [excludedGenres]);
   const active = playlists.find((p) => p.id === activeId) || playlists[0];
   const visible = useMemo(() => {
     let list = active?.is_default ? tracks : tracks.filter((t) => active?.track_ids.includes(t.id));
@@ -399,10 +410,19 @@ export default function App() {
   const suggestions = useMemo(() => query.trim() ? visible.slice(0, 6) : tracks.slice(0, 5), [query, visible, tracks]);
 
   const queue = useMemo(() => {
+    if (shuffle && shuffleOrder.length) {
+      const byId = new Map(tracks.map((t) => [t.id, t]));
+      const ordered = shuffleOrder.map((id) => byId.get(id)).filter(Boolean) as Track[];
+      const i = ordered.findIndex((t) => t.id === current?.id);
+      return i < 0 ? ordered : [...ordered.slice(i + 1), ...ordered.slice(0, i)];
+    }
     if (!current || !visible.length) return visible;
     const i = visible.findIndex((t) => t.id === current.id);
     return i < 0 ? visible : [...visible.slice(i + 1), ...visible.slice(0, i)];
-  }, [visible, current]);
+  }, [visible, current, shuffle, shuffleOrder, tracks]);
+  const healthy = (t: Track) => !t.broken && !(t.size !== null && t.size !== undefined && t.size < 1024);
+  const shufflePool = useMemo(() => visible.filter((t) => healthy(t) && !(t.genre && excludedGenres.includes(t.genre))), [visible, excludedGenres]);
+  const allGenres = useMemo(() => [...new Set([...GENRE_PRESETS, ...tracks.map((t) => t.genre).filter(Boolean) as string[]])], [tracks]);
   // Single playback entry point. Order matters on iOS Safari and Android
   // Chrome alike:
   //  1. Point src at the track and call play() FIRST, synchronously inside
@@ -420,7 +440,7 @@ export default function App() {
   const startPlayback = (t: Track) => {
     const el = audio.current; if (!el) return;
     const seq = ++playSeqRef.current;
-    wantPlayRef.current = t.id;
+    wantPlayRef.current = t.id; setBufferingId(t.id); setError('');
     const isCurrent = () => playSeqRef.current === seq && wantPlayRef.current === t.id;
     if (el.dataset.trackId !== t.id || !el.src) {
       el.dataset.trackId = t.id;
@@ -428,7 +448,7 @@ export default function App() {
     }
     const attempt = (retriesLeft: number) => {
       if (!isCurrent()) return;
-      el.play().then(() => { if (isCurrent()) { setPlaying(true); setError(''); } })
+      el.play().then(() => { if (isCurrent()) { setPlaying(true); setError(''); if (el.readyState >= 3) setBufferingId(null); } })
         .catch((err: DOMException) => {
           if (!isCurrent()) return;
           // AbortError: a load/seek interrupted play(). NotSupportedError
@@ -451,7 +471,14 @@ export default function App() {
             }
             return;
           }
-          setPlaying(false);
+          // Transient R2/network failure while loading: keep the loader,
+          // reload the same source once, only warn if the retry also fails.
+          if (el.error && el.error.code !== 3 && retriesLeft > 0) {
+            setBufferingId(t.id);
+            setTimeout(() => { if (!isCurrent()) return; el.load(); attempt(retriesLeft - 1); }, 1200);
+            return;
+          }
+          setPlaying(false); setBufferingId(null);
           if (el.error) setError(`${audioErrorMessage(el.error.code)} (${BUILD_TAG})`);
           else if (err?.name === 'NotAllowedError') setError(`Browser memblokir autoplay. Ketuk tombol Play sekali lagi. (${BUILD_TAG})`);
           else setError(`Audio gagal diputar (${err?.name || 'unknown'}). Ketuk Play untuk coba lagi. (${BUILD_TAG})`);
@@ -468,7 +495,7 @@ export default function App() {
       attempt(2);
       setTimeout(() => {
         if (!isCurrent() || el.readyState >= 1) return;
-        setPlaying(false);
+        setPlaying(false); setBufferingId(null);
         setError(`"${t.title}" tidak bisa dimuat dari R2 (readyState ${el.readyState}, networkState ${el.networkState}${el.error ? `, error ${el.error.code}` : ''}, ${BUILD_TAG}). Coba refresh library di halaman Playlists, atau upload ulang file-nya.`);
       }, 9000);
     }, 7000);
@@ -491,12 +518,43 @@ export default function App() {
   const toggle = () => {
     if (!audio.current || !current) return;
     const el = audio.current;
-    if (!el.paused) { wantPlayRef.current = null; playSeqRef.current += 1; el.pause(); setPlaying(false); }
+    if (!el.paused) { wantPlayRef.current = null; playSeqRef.current += 1; el.pause(); setPlaying(false); setBufferingId(null); }
     else startPlayback(current);
   };
+  const playShuffle = (exclude = excludedGenres) => {
+    const pool = visible.filter((t) => healthy(t) && !(t.genre && exclude.includes(t.genre)));
+    if (!pool.length) { setError('Tidak ada lagu tersisa untuk shuffle — semua genre ter-exclude atau file rusak.'); return; }
+    const order = shuffled(pool);
+    setShuffle(true); setShuffleOrder(order.map((t) => t.id)); setError('');
+    playTrack(order[0]);
+    flash(`Shuffle ${order.length} lagu${exclude.length ? ` · exclude ${exclude.join(', ')}` : ''}`);
+  };
+  const toggleShuffle = () => {
+    if (shuffle) { setShuffle(false); setShuffleOrder([]); return; }
+    const pool = shufflePool.filter((t) => t.id !== current?.id);
+    setShuffle(true);
+    setShuffleOrder([...(current ? [current.id] : []), ...shuffled(pool).map((t) => t.id)]);
+  };
   const step = (dir: 1 | -1) => {
+    if (shuffle && shuffleOrder.length) {
+      const byId = new Map(tracks.map((t) => [t.id, t]));
+      const ordered = shuffleOrder.map((id) => byId.get(id)).filter((t): t is Track => !!t && healthy(t));
+      if (ordered.length) {
+        const i = ordered.findIndex((t) => t.id === current?.id);
+        if (dir === 1 && (i < 0 || i === ordered.length - 1)) {
+          if (repeat === 'off' && i === ordered.length - 1) { setPlaying(false); return; }
+          const order = shuffled(ordered.filter((t) => t.id !== current?.id));
+          const nextOrder = [...order, ...(current ? [current] : [])];
+          setShuffleOrder(nextOrder.map((t) => t.id));
+          if (order[0]) playTrack(order[0]);
+          return;
+        }
+        const next = ordered[(i + dir + ordered.length) % ordered.length];
+        if (next) playTrack(next);
+        return;
+      }
+    }
     if (!visible.length) return;
-    if (shuffle && dir === 1) { playTrack(visible[Math.floor(Math.random() * visible.length)]); return; }
     const i = visible.findIndex((t) => t.id === current?.id);
     const next = visible[(i + dir + visible.length) % visible.length];
     if (next) playTrack(next);
@@ -569,9 +627,10 @@ export default function App() {
 
   const trackRow = (t: Track, i: number) => (
     <div key={t.id} className={`row ${current?.id === t.id ? 'row-active' : ''}`} onClick={() => playTrack(t, true)}>
-      <span className="row-idx">{current?.id === t.id && playing ? <AudioLines size={16} className="eq" /> : i + 1}</span>
+      <span className="row-idx">{bufferingId === t.id ? <WaveBars label="Memuat lagu" /> : current?.id === t.id && playing ? <AudioLines size={16} className="eq" /> : i + 1}</span>
       <Cover track={t} />
       <div className="row-meta"><strong>{t.title}</strong><span>{t.artist}</span></div>
+      <button className={`genre-chip ${t.genre ? '' : 'genre-empty'}`} title="Edit genre" onClick={(e) => { e.stopPropagation(); setNameInput(t.genre || ''); setDialog({ kind: 'genre', track: t }); }}>{t.genre || '+ Genre'}</button>
       <span className="row-folder">{t.broken ? <em className="row-broken">File rusak</em> : t.folder}</span>
       <button className="icon-btn" title="Tambah ke playlist" onClick={(e) => { e.stopPropagation(); setDialog({ kind: 'add', track: t }); }}><Plus size={18} /></button>
       {(t.key || t.id.startsWith('up_') || t.id.startsWith('r2_')) && <button className="icon-btn danger" title="Hapus lagu" onClick={(e) => { e.stopPropagation(); if (confirm(`Hapus "${t.title}"?`)) deleteTrack(t); }}><Trash2 size={17} /></button>}
@@ -665,7 +724,16 @@ export default function App() {
               {initialLoading ? <div className="skel skel-hero" aria-hidden="true" /> : <PlaylistCover playlist={active} size={150} radius={14} />}
               <div><small>{active?.is_album ? 'ALBUM' : 'PLAYLIST'}</small><h1>{query ? `Hasil "${query}"` : active?.name || 'My Music'}</h1>
                 {initialLoading ? <div className="skel skel-line short" aria-hidden="true" /> : <p>{visible.length} lagu</p>}
-                <button className="btn-primary" disabled={!visible.length} onClick={() => visible[0] && playTrack(visible[0])}><Play size={17} /> Putar</button>
+                <div className="hero-actions">
+                  <button className="btn-primary" disabled={!visible.length} onClick={() => { setShuffle(false); setShuffleOrder([]); const first = visible.find(healthy); if (first) playTrack(first); }}><Play size={17} /> Putar</button>
+                  <button className="btn-ghost shuffle-play" disabled={!shufflePool.length} onClick={() => playShuffle()}><Shuffle size={17} /> Shuffle Play</button>
+                  <button className="btn-ghost" disabled={!visible.length} onClick={() => { setExcludedGenres([]); playShuffle([]); }}>Play All</button>
+                </div>
+                <div className="genre-exclude">
+                  <small>Exclude dari shuffle:</small>
+                  {allGenres.map((g) => <button key={g} className={excludedGenres.includes(g) ? 'on' : ''} onClick={() => setExcludedGenres((x) => x.includes(g) ? x.filter((y) => y !== g) : [...x, g])}>{g}</button>)}
+                  <small>{shufflePool.length}/{visible.length} lagu masuk shuffle</small>
+                </div>
               </div>
             </div>
             <div className="rows">
@@ -687,14 +755,14 @@ export default function App() {
 
       <footer className="player">
         <div className="player-track" onClick={() => current && setNowOpen(true)} role={current ? "button" : undefined}>
-          {current ? <><Cover track={current} size={52} /><div><strong>{current.title}</strong><span>{current.artist}</span></div></>
+          {current ? <><Cover track={current} size={52} /><div><strong>{current.title}</strong><span>{bufferingId === current.id ? 'Memuat dari R2…' : current.artist}</span></div></>
             : <div><strong>Vibe Music</strong><span>Pilih lagu untuk mulai</span></div>}
         </div>
         <div className="player-center">
           <div className="player-btns">
-            <button className={`icon-btn ${shuffle ? 'on' : ''}`} onClick={() => setShuffle(!shuffle)} title="Shuffle"><Shuffle size={17} /></button>
+            <button className={`icon-btn ${shuffle ? 'on' : ''}`} onClick={toggleShuffle} title="Shuffle"><Shuffle size={17} /></button>
             <button className="icon-btn" onClick={() => step(-1)} title="Sebelumnya"><SkipBack size={20} /></button>
-            <button className="play-btn" onClick={toggle} title={playing ? 'Pause' : 'Play'}>{playing ? <Pause size={20} /> : <Play size={20} />}</button>
+            <button className="play-btn" onClick={toggle} title={bufferingId ? 'Memuat…' : playing ? 'Pause' : 'Play'}>{bufferingId ? <WaveBars label="Memuat lagu" /> : playing ? <Pause size={20} /> : <Play size={20} />}</button>
             <button className="icon-btn" onClick={() => step(1)} title="Berikutnya"><SkipForward size={20} /></button>
             <button className={`icon-btn ${repeat !== 'off' ? 'on' : ''}`} title="Repeat"
               onClick={() => setRepeat(repeat === 'off' ? 'all' : repeat === 'all' ? 'one' : 'off')}>
@@ -722,7 +790,11 @@ export default function App() {
           onTimeUpdate={(e) => { const s = Math.floor(e.currentTarget.currentTime); setPosition((p) => Math.floor(p) === s ? p : e.currentTarget.currentTime); }}
           onLoadedMetadata={(e) => { setDuration(Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : 0); e.currentTarget.volume = volume; }}
           onDurationChange={(e) => setDuration(Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : 0)}
-          onError={(e) => { const el = e.currentTarget; if (current && el.src && el.dataset.trackId === current.id) { setPlaying(false); setError(`${audioErrorMessage(el.error?.code)} (${BUILD_TAG})`); } }}
+          onError={(e) => { const el = e.currentTarget; if (!current || !el.src || el.dataset.trackId !== current.id) return; if (wantPlayRef.current === current.id) { setBufferingId(current.id); return; } setPlaying(false); setBufferingId(null); setError(`${audioErrorMessage(el.error?.code)} (${BUILD_TAG})`); }}
+          onWaiting={() => { if (current && wantPlayRef.current === current.id) setBufferingId(current.id); }}
+          onStalled={() => { if (current && wantPlayRef.current === current.id) setBufferingId(current.id); }}
+          onCanPlay={() => { setError(''); }}
+          onPlaying={() => { setPlaying(true); setBufferingId(null); setError(''); }}
           onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={onEnded} />
       </footer>
 
@@ -741,7 +813,7 @@ export default function App() {
             <div className="now-art"><Cover track={current} size={320} /></div>
             <div className="now-meta">
               <strong>{current.title}</strong>
-              <span>{current.artist}{current.album ? ` · ${current.album}` : ''}</span>
+              <span>{bufferingId === current.id ? 'Memuat dari R2…' : `${current.artist}${current.album ? ` · ${current.album}` : ''}${current.genre ? ` · ${current.genre}` : ''}`}</span>
             </div>
             {error && <div className="now-error">{error}<button className="icon-btn" onClick={() => setError('')}><X size={16} /></button></div>}
             <div className="now-seek">
@@ -750,9 +822,9 @@ export default function App() {
               <div className="now-times"><span>{stamp(position)}</span><span>-{stamp(Math.max(0, duration - position))}</span></div>
             </div>
             <div className="now-btns">
-              <button className={`icon-btn ${shuffle ? 'on' : ''}`} onClick={() => setShuffle(!shuffle)} title="Shuffle"><Shuffle size={20} /></button>
+              <button className={`icon-btn ${shuffle ? 'on' : ''}`} onClick={toggleShuffle} title="Shuffle"><Shuffle size={20} /></button>
               <button className="icon-btn big-icon" onClick={() => step(-1)} title="Sebelumnya"><SkipBack size={30} /></button>
-              <button className="now-play" onClick={toggle} title={playing ? 'Pause' : 'Play'}>{playing ? <Pause size={30} /> : <Play size={30} />}</button>
+              <button className="now-play" onClick={toggle} title={bufferingId ? 'Memuat…' : playing ? 'Pause' : 'Play'}>{bufferingId ? <WaveBars label="Memuat lagu" /> : playing ? <Pause size={30} /> : <Play size={30} />}</button>
               <button className="icon-btn big-icon" onClick={() => step(1)} title="Berikutnya"><SkipForward size={30} /></button>
               <button className={`icon-btn ${repeat !== 'off' ? 'on' : ''}`} title="Repeat"
                 onClick={() => setRepeat(repeat === 'off' ? 'all' : repeat === 'all' ? 'one' : 'off')}>
@@ -781,7 +853,16 @@ export default function App() {
       {dialog && dialog.kind !== 'cover' && (
         <div className="overlay" onClick={() => setDialog(null)}>
           <div className="dialog" onClick={(e) => e.stopPropagation()}>
-            {dialog.kind === 'add' ? <>
+            {dialog.kind === 'genre' && dialog.track ? <>
+              <h2>Genre — {dialog.track.title}</h2>
+              <div className="genre-presets">{GENRE_PRESETS.map((g) => <button key={g} className={nameInput === g ? 'on' : ''} onClick={() => setNameInput(g)}>{g}</button>)}</div>
+              <input autoFocus value={nameInput} placeholder="Genre custom…" maxLength={40} onChange={(e) => setNameInput(e.target.value)} />
+              <div className="dialog-actions">
+                <button className="btn-ghost" onClick={() => { saveGenre(dialog.track!, ''); setDialog(null); }}>Hapus genre</button>
+                <button className="btn-ghost" onClick={() => setDialog(null)}>Batal</button>
+                <button className="btn-primary" disabled={!nameInput.trim()} onClick={() => { saveGenre(dialog.track!, nameInput.trim()); setDialog(null); }}>Simpan</button>
+              </div>
+            </> : dialog.kind === 'add' ? <>
               <h2>Tambah ke playlist</h2>
               {playlists.filter((p) => !p.is_default && !p.is_album).map((p) => {
                 const has = p.track_ids.includes(dialog.track!.id);

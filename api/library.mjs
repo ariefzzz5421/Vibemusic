@@ -45,6 +45,15 @@ export default async function handler(req, res) {
       await writeMeta(meta);
       return json(res, 200, { track, ...meta });
     }
+    case 'track:genre': {
+      const key = String(b.key || '').replace(/^\/+/, '');
+      const t = meta.tracks.find((x) => x.id === b.id || (key && x.key === key));
+      if (!t) return json(res, 404, { error: 'Lagu tidak ditemukan.' });
+      const genre = String(b.genre || '').trim().slice(0, 40);
+      t.genre = genre || null;
+      await writeMeta(meta);
+      return json(res, 200, { track: t, ...meta });
+    }
     case 'track:delete': {
       const t = meta.tracks.find((x) => x.id === b.id);
       // Auto-discovered R2 tracks (stable r2_ ids) have no metadata entry,

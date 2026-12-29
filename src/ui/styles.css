@@ -205,3 +205,19 @@ h1{font-family:'Space Grotesk',sans-serif;margin:0}
 .skel-row{cursor:default}
 @media(max-width:760px){.skel-hero{width:104px;height:104px}}
 @media(prefers-reduced-motion:reduce){.app-splash{transition:none}.skel{animation:none}}
+
+/* Genre tags + shuffle controls + buffering loader */
+.hero-actions{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.shuffle-play{border-color:var(--accent);color:var(--accent);font-weight:700;padding:10px 18px}
+.genre-exclude{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:12px;max-width:720px}
+.genre-exclude small{color:var(--muted)}
+.genre-exclude button{border:1px solid var(--line);border-radius:999px;padding:4px 10px;font-size:12px;color:var(--muted)}
+.genre-exclude button.on{background:#3a2418;border-color:#8a5a2b;color:#f0c48a;text-decoration:line-through}
+.genre-chip{flex:none;border:1px solid var(--line);border-radius:999px;padding:4px 10px;font-size:12px;color:var(--accent);background:rgba(183,224,74,.08)}
+.genre-chip.genre-empty{color:var(--muted);background:none}
+.genre-presets{display:flex;gap:6px;flex-wrap:wrap}
+.genre-presets button{border:1px solid var(--line);border-radius:999px;padding:6px 12px;color:var(--muted)}
+.genre-presets button.on{border-color:var(--accent);color:var(--accent);background:rgba(183,224,74,.1)}
+.row-idx .wave-bars{height:14px}.row-idx .wave-bars i{width:3px;height:5px}
+.play-btn .wave-bars,.now-play .wave-bars{height:18px}
+@media(max-width:760px){.genre-chip{padding:3px 8px;font-size:11px}.hero-actions .btn-ghost{padding:9px 14px}}

@@ -176,6 +176,7 @@ export async function listAudioTracks(meta = { tracks: [] }) {
         audio_url: buildPublicAudioUrl(key),
         artwork_url: saved?.artwork_url || folderCover || null,
         album: album?.name || saved?.album || null,
+        genre: saved?.genre || null,
         created_at: saved?.created_at || object.LastModified?.toISOString() || '',
         folder: album?.name || 'My Music',
         size: object.Size || null,
