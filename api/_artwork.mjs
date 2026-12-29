@@ -68,3 +68,64 @@ export async function findArtwork(track) {
   }
   return null;
 }
+
+// Embedded cover extraction: ID3v2 APIC (v2.3/v2.4) and PIC (v2.2) frames
+// read straight from the audio file in R2 via ranged requests — only the
+// tag bytes are downloaded, never the whole song. Returns { data, mime,
+// ext } or null when the file truly carries no embedded picture.
+async function fetchRange(url, start, end) {
+  const r = await fetch(url, { headers: { Range: `bytes=${start}-${end}`, 'user-agent': 'Mozilla/5.0 VibeMusic' } });
+  if (!r.ok && r.status !== 206) throw new Error(`R2 range ${r.status}`);
+  return Buffer.from(await r.arrayBuffer());
+}
+const syncsafe = (b, o) => ((b[o] & 0x7f) << 21) | ((b[o + 1] & 0x7f) << 14) | ((b[o + 2] & 0x7f) << 7) | (b[o + 3] & 0x7f);
+export async function extractEmbeddedArtwork(track) {
+  if (!track?.audio_url || !/\.mp3($|\?)/i.test(track.audio_url)) return null;
+  const head = await fetchRange(track.audio_url, 0, 9);
+  if (head.length < 10 || head.toString('latin1', 0, 3) !== 'ID3') return null;
+  const major = head[3];
+  const tagSize = syncsafe(head, 6);
+  if (!tagSize || tagSize > 16 * 1024 * 1024) return null;
+  const tag = await fetchRange(track.audio_url, 0, 10 + tagSize - 1);
+  let off = 10;
+  if (head[5] & 0x40) { // extended header
+    off += major === 4 ? syncsafe(tag, off) : 4 + tag.readUInt32BE(off);
+  }
+  while (off + (major === 2 ? 6 : 10) <= tag.length) {
+    const id = tag.toString('latin1', off, off + (major === 2 ? 3 : 4));
+    if (!/^[A-Z0-9]+$/.test(id)) break;
+    const size = major === 2
+      ? (tag[off + 3] << 16) | (tag[off + 4] << 8) | tag[off + 5]
+      : major === 4 ? syncsafe(tag, off + 4) : tag.readUInt32BE(off + 4);
+    const frameStart = off + (major === 2 ? 6 : 10);
+    if (size <= 0 || frameStart + size > tag.length) break;
+    if (id === 'APIC' || id === 'PIC') {
+      const f = tag.subarray(frameStart, frameStart + size);
+      const encoding = f[0];
+      let p = 1, mime = '';
+      if (id === 'PIC') { mime = f.toString('latin1', 1, 4).toLowerCase() === 'png' ? 'image/png' : 'image/jpeg'; p = 4; }
+      else {
+        const mimeEnd = f.indexOf(0, 1);
+        if (mimeEnd < 0) return null;
+        mime = f.toString('latin1', 1, mimeEnd).toLowerCase() || 'image/jpeg';
+        p = mimeEnd + 1;
+      }
+      p += 1; // picture type byte
+      // description, null-terminated (double null for UTF-16)
+      if (encoding === 1 || encoding === 2) {
+        while (p + 1 < f.length && !(f[p] === 0 && f[p + 1] === 0)) p += 2;
+        p += 2;
+      } else {
+        const dEnd = f.indexOf(0, p);
+        if (dEnd < 0) return null;
+        p = dEnd + 1;
+      }
+      const data = f.subarray(p);
+      if (data.length < 100) return null;
+      const ext = mime.includes('png') ? 'png' : mime.includes('webp') ? 'webp' : 'jpg';
+      return { data: Buffer.from(data), mime: ext === 'jpg' ? 'image/jpeg' : mime, ext };
+    }
+    off = frameStart + size;
+  }
+  return null;
+}

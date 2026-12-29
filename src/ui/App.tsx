@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AudioLines, Check, ChevronDown, Crown, Disc3, Drum, Flame, FolderPlus, Guitar, Headphones, Heart, Home, ImagePlus, Library, ListMusic, ListOrdered, Lock, LogOut, Mic, Moon, Music2, Palette, Pause, Pencil, Piano, Play, Plus, Radio, Repeat, Repeat1, Search, Shuffle, SkipBack, SkipForward, Sparkles, Star, Sun, Trash2, Upload, RefreshCw, Volume2, VolumeX, Waves, X, Zap } from 'lucide-react';
 import VibeLogoMark from './VibeLogoMark';
 
-type Track = { id: string; key?: string; title: string; artist: string; audio_url: string; artwork_url: string | null; album?: string | null; created_at: string; folder: string; size?: number | null; broken?: boolean; genre?: string | null };
+type Track = { id: string; key?: string; title: string; artist: string; audio_url: string; artwork_url: string | null; album?: string | null; created_at: string; folder: string; size?: number | null; broken?: boolean; genre?: string | null; artwork_source?: string | null; artwork_check_v?: number | null };
 type CoverChoice = { kind: 'icon'; icon: string; hue: number } | { kind: 'image'; url: string };
 type Playlist = { id: string; name: string; created_at: string; is_default: number; is_album?: number; track_ids: string[]; track_count?: number; cover?: CoverChoice | null };
 const BUILD_TAG = 'v2026.12.29';
@@ -274,17 +274,17 @@ export default function App() {
     // the old store is not readable from R2, so refill covers via iTunes.
     } finally { setIsLoadingLibrary(false); }
     if (lib && (lib.storageReady ?? lib.r2Ready) && !artworkBackfillStarted.current
-      && uploaded.some((t) => !t.artwork_url)) {
+      && uploaded.some((t) => !t.artwork_url && t.artwork_check_v !== 1)) {
       artworkBackfillStarted.current = true;
       void (async () => {
         let matchedAny = false;
-        for (let batch = 0; batch < 6; batch += 1) {
+        for (let batch = 0; batch < 10; batch += 1) {
           const result = await api<{ matched: unknown[]; remaining: number }>('/api/artwork', {
             method: 'POST', body: JSON.stringify({ limit: 15 }),
           }).catch(() => null);
           if (!result) break;
           if (result.matched?.length) matchedAny = true;
-          if (!result.remaining || !result.matched?.length) break;
+          if (!result.remaining) break;
         }
         if (matchedAny) await load(true);
       })();
