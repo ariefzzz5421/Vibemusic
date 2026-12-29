@@ -13,6 +13,10 @@ function GenreIcon({ genre, size = 13 }: { genre?: string | null; size?: number 
   const Icon = (key && GENRE_ICONS[key]) || Music2;
   return <Icon size={size} aria-hidden="true" />;
 }
+const realArtist = (artist?: string | null) => {
+  const a = (artist || '').trim();
+  return /^(unknown artist|unknown|music|orchestra music)$/i.test(a) ? '' : a;
+};
 const shuffled = <T,>(list: T[]) => { const a=[...list]; for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1)); [a[i],a[j]]=[a[j],a[i]];} return a; };
 const LIBRARY_CACHE_KEY = 'vibemusic_tracks_cache_v1';
 const stamp = (s: number) => Number.isFinite(s) && s > 0 ? `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}` : '0:00';
@@ -606,7 +610,7 @@ export default function App() {
       const ms = navigator.mediaSession;
       if (current) {
         ms.metadata = new MediaMetadata({
-          title: current.title, artist: current.artist, album: current.album || 'Vibe Music',
+          title: current.title, artist: realArtist(current.artist), album: current.album || 'Vibe Music',
           artwork: current.artwork_url ? [{ src: current.artwork_url }] : [],
         });
       }
@@ -671,7 +675,7 @@ export default function App() {
     <div key={t.id} className={`row ${current?.id === t.id ? 'row-active' : ''}`} onClick={() => playTrack(t, true)}>
       <span className="row-idx">{bufferingId === t.id ? <WaveBars label="Memuat lagu" /> : current?.id === t.id && playing ? <AudioLines size={16} className="eq" /> : i + 1}</span>
       <Cover track={t} />
-      <div className="row-meta"><strong>{t.title}</strong><span>{t.artist}</span></div>
+      <div className="row-meta"><strong>{t.title}</strong>{realArtist(t.artist) && <span>{realArtist(t.artist)}</span>}</div>
       <button className={`genre-chip ${t.genre ? '' : 'genre-empty'}`} title="Edit genre" onClick={(e) => { e.stopPropagation(); setNameInput(t.genre || ''); setDialog({ kind: 'genre', track: t }); }}>{t.genre ? <><GenreIcon genre={t.genre} /><span>{t.genre}</span></> : <><Plus size={13} aria-hidden="true" /><span>Genre</span></>}</button>
       <span className="row-folder">{t.broken ? <em className="row-broken">File rusak</em> : t.folder}</span>
       <button className="icon-btn" title="Tambah ke playlist" onClick={(e) => { e.stopPropagation(); setDialog({ kind: 'add', track: t }); }}><Plus size={18} /></button>
@@ -757,7 +761,7 @@ export default function App() {
                 <div className="search-preview">
                   <small>{query ? 'Hasil' : 'Terbaru di library'}</small>
                   {suggestions.map((t) => (
-                    <button key={t.id} onMouseDown={() => playTrack(t)}><Cover track={t} size={36} /><span><strong>{t.title}</strong><small>{t.artist}</small></span><Play size={15} /></button>
+                    <button key={t.id} onMouseDown={() => playTrack(t)}><Cover track={t} size={36} /><span><strong>{t.title}</strong>{realArtist(t.artist) && <small>{realArtist(t.artist)}</small>}</span><Play size={15} /></button>
                   ))}
                 </div>
               )}
@@ -792,7 +796,7 @@ export default function App() {
 
       <footer className="player">
         <div className="player-track" onClick={() => current && setNowOpen(true)} role={current ? "button" : undefined}>
-          {current ? <><Cover track={current} size={52} /><div><strong>{current.title}</strong><span>{bufferingId === current.id ? 'Memuat dari R2…' : current.artist}</span></div></>
+          {current ? <><Cover track={current} size={52} /><div><strong>{current.title}</strong>{(bufferingId === current.id || realArtist(current.artist)) && <span>{bufferingId === current.id ? 'Memuat dari R2…' : realArtist(current.artist)}</span>}</div></>
             : <div><strong>Vibe Music</strong><span>Pilih lagu untuk mulai</span></div>}
         </div>
         <div className="player-center">
@@ -850,7 +854,7 @@ export default function App() {
             <div className="now-art"><Cover track={current} size={320} /></div>
             <div className="now-meta">
               <strong>{current.title}</strong>
-              <span>{bufferingId === current.id ? 'Memuat dari R2…' : `${current.artist}${current.album ? ` · ${current.album}` : ''}${current.genre ? ` · ${current.genre}` : ''}`}</span>
+              {(bufferingId === current.id || realArtist(current.artist) || current.album || current.genre) && <span>{bufferingId === current.id ? 'Memuat dari R2…' : [realArtist(current.artist), current.album, current.genre].filter(Boolean).join(' · ')}</span>}
             </div>
             {error && <div className="now-error">{error}<button className="icon-btn" onClick={() => setError('')}><X size={16} /></button></div>}
             <div className="now-seek">
@@ -872,7 +876,7 @@ export default function App() {
               {queue.slice(0, 12).map((t) => (
                 <button key={t.id} className="now-q-row" onClick={() => playTrack(t)}>
                   <Cover track={t} size={42} />
-                  <span><strong>{t.title}</strong><small>{t.artist}</small></span>
+                  <span><strong>{t.title}</strong>{realArtist(t.artist) && <small>{realArtist(t.artist)}</small>}</span>
                 </button>
               ))}
               {!queue.length && <p className="sub">Antrean kosong.</p>}
