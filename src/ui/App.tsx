@@ -5,7 +5,7 @@ import VibeLogoMark from './VibeLogoMark';
 type Track = { id: string; key?: string; title: string; artist: string; audio_url: string; stream_url?: string | null; artwork_url: string | null; album?: string | null; created_at: string; folder: string; size?: number | null; broken?: boolean; genre?: string | null; artwork_source?: string | null; artwork_check_v?: number | null };
 type CoverChoice = { kind: 'icon'; icon: string; hue: number } | { kind: 'image'; url: string };
 type Playlist = { id: string; name: string; created_at: string; is_default: number; is_album?: number; track_ids: string[]; track_count?: number; cover?: CoverChoice | null };
-const BUILD_TAG = 'v2026.12.30';
+const BUILD_TAG = 'v2026.12.30.1';
 const GENRE_ICONS: Record<string, typeof Music2> = { Orchestra: AudioLines, Dangdut: Drum, Pop: Mic, Rock: Guitar, 'Pop Rock': Guitar, Metal: Zap, Jazz: Piano, Classical: Piano, EDM: Disc3, 'Hip-Hop': Headphones, Anime: Sparkles, Instrumental: Waves, Lainnya: ListMusic };
 const GENRE_PRESETS = ['Orchestra','Dangdut','Pop','Rock','Pop Rock','Metal','Jazz','Classical','EDM','Hip-Hop','Anime','Instrumental','Lainnya'];
 function GenreIcon({ genre, size = 13 }: { genre?: string | null; size?: number }) {
@@ -228,16 +228,25 @@ export default function App() {
   // Stale-tab self-update: a phone tab (or bfcache restore) can keep running
   // an old bundle for days, which looks exactly like "the fix did nothing".
   // Compare the bundle this page loaded with the one index.html points to
-  // now; if they differ and nothing is playing, reload once into the new
-  // build. Guarded per target bundle so a CDN hiccup cannot loop reloads.
+  // now; if they differ, reload once into the new build — but ONLY before
+  // any track has been selected. `audio.paused` alone is not a safe guard:
+  // it stays true while a track is buffering, so the 4s check used to fire
+  // mid-load and reload the page under the music (black screen, playback
+  // stops). A loaded src / play intent means the user is listening (or
+  // paused mid-track); never reload then — the next manual refresh or new
+  // tab picks up the new build. Re-checked after the fetch too, in case
+  // playback started while index.html was in flight. Guarded per target
+  // bundle so a CDN hiccup cannot loop reloads.
   useEffect(() => {
+    const listening = () => wantPlayRef.current !== null
+      || Boolean(audio.current && (audio.current.src || audio.current.dataset.trackId));
     const check = async () => {
       try {
         const mine = document.querySelector<HTMLScriptElement>('script[src*="/assets/index-"]')?.src;
-        if (!mine || (audio.current && !audio.current.paused)) return;
+        if (!mine || listening()) return;
         const html = await fetch(`/?v=${Date.now()}`, { cache: 'no-store' }).then((r) => r.ok ? r.text() : '');
         const live = html.match(/\/assets\/index-[\w-]+\.js/)?.[0];
-        if (!live || mine.endsWith(live)) return;
+        if (!live || mine.endsWith(live) || listening()) return;
         const guard = `vibe-reloaded-${live}`;
         if (sessionStorage.getItem(guard)) return;
         sessionStorage.setItem(guard, '1');
