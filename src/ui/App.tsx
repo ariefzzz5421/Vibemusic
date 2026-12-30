@@ -2,10 +2,10 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AudioLines, Check, ChevronDown, Crown, Disc3, Drum, Filter, Flame, FolderPlus, Guitar, Headphones, Heart, Home, ImagePlus, Library, ListMusic, ListOrdered, Lock, LogOut, Mic, Moon, Music2, Palette, Pause, Pencil, Piano, Play, Plus, Radio, Repeat, Repeat1, Search, Shuffle, SkipBack, SkipForward, Sparkles, Star, Sun, Trash2, Upload, RefreshCw, Volume2, VolumeX, Waves, X, Zap } from 'lucide-react';
 import VibeLogoMark from './VibeLogoMark';
 
-type Track = { id: string; key?: string; title: string; artist: string; audio_url: string; artwork_url: string | null; album?: string | null; created_at: string; folder: string; size?: number | null; broken?: boolean; genre?: string | null; artwork_source?: string | null; artwork_check_v?: number | null };
+type Track = { id: string; key?: string; title: string; artist: string; audio_url: string; stream_url?: string | null; artwork_url: string | null; album?: string | null; created_at: string; folder: string; size?: number | null; broken?: boolean; genre?: string | null; artwork_source?: string | null; artwork_check_v?: number | null };
 type CoverChoice = { kind: 'icon'; icon: string; hue: number } | { kind: 'image'; url: string };
 type Playlist = { id: string; name: string; created_at: string; is_default: number; is_album?: number; track_ids: string[]; track_count?: number; cover?: CoverChoice | null };
-const BUILD_TAG = 'v2026.12.29';
+const BUILD_TAG = 'v2026.12.30';
 const GENRE_ICONS: Record<string, typeof Music2> = { Orchestra: AudioLines, Dangdut: Drum, Pop: Mic, Rock: Guitar, 'Pop Rock': Guitar, Metal: Zap, Jazz: Piano, Classical: Piano, EDM: Disc3, 'Hip-Hop': Headphones, Anime: Sparkles, Instrumental: Waves, Lainnya: ListMusic };
 const GENRE_PRESETS = ['Orchestra','Dangdut','Pop','Rock','Pop Rock','Metal','Jazz','Classical','EDM','Hip-Hop','Anime','Instrumental','Lainnya'];
 function GenreIcon({ genre, size = 13 }: { genre?: string | null; size?: number }) {
@@ -471,9 +471,17 @@ export default function App() {
     const seq = ++playSeqRef.current;
     wantPlayRef.current = t.id; setBufferingId(t.id); setError('');
     const isCurrent = () => playSeqRef.current === seq && wantPlayRef.current === t.id;
+    // Primary source is the presigned S3 stream_url; the pub-*.r2.dev
+    // audio_url is rate-limited by Cloudflare (intermittent 403 / reset
+    // mid-stream = code 4 at readyState 0) and only a last-resort fallback
+    // on a different host.
+    const sources = [...new Set([t.stream_url, t.audio_url].filter(Boolean) as string[])];
+    let sourceIdx = Math.max(0, sources.indexOf(el.src));
+    let refreshedSource = false;
     if (el.dataset.trackId !== t.id || !el.src) {
       el.dataset.trackId = t.id;
-      el.src = t.audio_url;
+      sourceIdx = 0;
+      el.src = sources[0];
     } else if (el.error) {
       // Same track after a failed load: play() alone will not retry the
       // resource, reload it first (attempt() retries cover the abort).
@@ -504,11 +512,34 @@ export default function App() {
             }
             return;
           }
-          // Transient R2/network failure while loading: keep the loader,
-          // reload the same source once, only warn if the retry also fails.
+          // Transient R2/network failure while loading (403/reset from a
+          // rate-limited host, expired presigned URL): keep the loader and
+          // walk the recovery ladder before warning — refresh the library
+          // once for a fresh presigned URL, then fall back to the other
+          // host, then plain reloads with backoff.
           if (el.error && el.error.code !== 3 && retriesLeft > 0) {
             setBufferingId(t.id);
-            setTimeout(() => { if (!isCurrent()) return; el.load(); attempt(retriesLeft - 1); }, 1200);
+            const delay = Math.min(800 * 2 ** (5 - retriesLeft), 6000);
+            setTimeout(async () => {
+              if (!isCurrent()) return;
+              if (!refreshedSource && t.stream_url) {
+                refreshedSource = true;
+                try {
+                  const lib = await api<{ tracks: Track[] }>('/api/library?refresh=1');
+                  const fresh = lib.tracks?.find((x) => x.id === t.id || (t.key && x.key === t.key));
+                  if (fresh?.stream_url && isCurrent()) {
+                    sources[0] = fresh.stream_url; sourceIdx = 0;
+                    el.src = fresh.stream_url;
+                    attempt(retriesLeft - 1);
+                    return;
+                  }
+                } catch { /* fall through to host fallback */ }
+                if (!isCurrent()) return;
+              }
+              if (sourceIdx < sources.length - 1) { sourceIdx += 1; el.src = sources[sourceIdx]; }
+              else el.load();
+              attempt(retriesLeft - 1);
+            }, delay);
             return;
           }
           setPlaying(false); setBufferingId(null);
@@ -517,21 +548,21 @@ export default function App() {
           else setError(`Audio gagal diputar (${err?.name || 'unknown'}). Ketuk Play untuk coba lagi. (${BUILD_TAG})`);
         });
     };
-    attempt(3);
+    attempt(5);
     // Watchdog: metadata should arrive within seconds even on LTE. If it
-    // never does, reload the same src once (element is unlocked by now);
-    // if it still does not, say so with diagnostics instead of a stuck
-    // pause icon over 0:00 / -0:00.
+    // never does, reload once (element is unlocked by now) and give the
+    // retry ladder above room to work; only warn with diagnostics after
+    // ~25s total instead of a stuck pause icon over 0:00 / -0:00.
     setTimeout(() => {
       if (!isCurrent() || el.readyState >= 1) return;
       el.load();
-      attempt(2);
+      attempt(3);
       setTimeout(() => {
         if (!isCurrent() || el.readyState >= 1) return;
         setPlaying(false); setBufferingId(null);
         setError(`"${t.title}" tidak bisa dimuat dari R2 (readyState ${el.readyState}, networkState ${el.networkState}${el.error ? `, error ${el.error.code}` : ''}, ${BUILD_TAG}). Coba refresh library di halaman Playlists, atau upload ulang file-nya.`);
-      }, 9000);
-    }, 7000);
+      }, 16000);
+    }, 9000);
   };
   const playTrack = (t: Track, openRoom = false, force = false) => {
     if (t.broken || (t.size !== null && t.size !== undefined && t.size < 1024)) {

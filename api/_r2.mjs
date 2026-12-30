@@ -10,6 +10,12 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
 // Server-only Cloudflare R2 storage. Credentials are read only in API routes;
 // the browser receives public object URLs and short-lived presigned PUT URLs.
+// Playback uses presigned GET URLs on the S3 endpoint (stream_url), NOT the
+// pub-*.r2.dev public URL: Cloudflare rate-limits r2.dev (intermittent 403 /
+// connection resets mid-stream, seen as MEDIA_ERR_SRC_NOT_SUPPORTED code 4
+// with readyState 0), so it must never be the primary audio source. The
+// public URL stays as audio_url for artwork extraction and as a last-resort
+// playback fallback on a different host.
 export const MUSIC_PREFIX = 'VibeMusic/';
 const META_KEY = 'vibe-music/library.json';
 const AUDIO_EXT = /\.(mp3|m4a|wav)$/i;
@@ -115,7 +121,10 @@ export async function readMeta() {
 
 let libraryCache = null;
 export async function writeMeta(meta) {
-  const persisted = { ...meta, playlists: (meta.playlists || []).filter((p) => !p.is_album && !String(p.id).startsWith('album_')) };
+  // stream_url is a short-lived presigned GET: never persist it into the
+  // metadata object, it is regenerated on every library read.
+  const persistedTracks = (meta.tracks || []).map(({ stream_url, ...t }) => t);
+  const persisted = { ...meta, tracks: persistedTracks, playlists: (meta.playlists || []).filter((p) => !p.is_album && !String(p.id).startsWith('album_')) };
   delete persisted.albums;
   await r2Client().send(new PutObjectCommand({
     Bucket: r2Bucket(),
@@ -157,9 +166,9 @@ export async function listAudioTracks(meta = { tracks: [] }) {
   }
 
   const usedMetaIds = new Set();
-  const tracks = objects
+  const tracks = await Promise.all(objects
     .sort((a, b) => a.Key.localeCompare(b.Key, undefined, { sensitivity: 'base', numeric: true }))
-    .map((object) => {
+    .map(async (object) => {
       const key = object.Key;
       const parsed = parseAudioFilename(key);
       const saved = (meta.tracks || []).find(
@@ -174,6 +183,7 @@ export async function listAudioTracks(meta = { tracks: [] }) {
         title: parsed.title,
         artist: parsed.artist,
         audio_url: buildPublicAudioUrl(key),
+        stream_url: await presignDownload(key).catch(() => null),
         artwork_url: saved?.artwork_url || folderCover || null,
         album: album?.name || saved?.album || null,
         genre: saved?.genre || null,
@@ -189,7 +199,7 @@ export async function listAudioTracks(meta = { tracks: [] }) {
         _albumRoot: album?.root || null,
         _folderCover: folderCover,
       };
-    });
+    }));
 
   const albumMap = new Map();
   for (const track of tracks) {
@@ -233,6 +243,14 @@ export async function readLibrary({ refresh = false } = {}) {
   const value = { ...meta, tracks, albums, playlists: [...albums, ...savedPlaylists] };
   libraryCache = { at: Date.now(), value: structuredClone(value) };
   return value;
+}
+
+// Presigned GET on the S3 endpoint for playback. 12h is plenty: the library
+// (and therefore fresh stream_urls) reloads on every app open, and the
+// player refreshes the library once before giving up on a failed source.
+export async function presignDownload(key) {
+  const command = new GetObjectCommand({ Bucket: r2Bucket(), Key: key });
+  return getSignedUrl(r2Client(), command, { expiresIn: 12 * 3600 });
 }
 
 export async function presignUpload({ key, contentType, size }) {
