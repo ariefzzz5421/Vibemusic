@@ -5,7 +5,7 @@ import VibeLogoMark from './VibeLogoMark';
 type Track = { id: string; key?: string; title: string; artist: string; audio_url: string; stream_url?: string | null; artwork_url: string | null; album?: string | null; created_at: string; folder: string; size?: number | null; broken?: boolean; genre?: string | null; artwork_source?: string | null; artwork_check_v?: number | null };
 type CoverChoice = { kind: 'icon'; icon: string; hue: number } | { kind: 'image'; url: string };
 type Playlist = { id: string; name: string; created_at: string; is_default: number; is_album?: number; track_ids: string[]; track_count?: number; cover?: CoverChoice | null };
-const BUILD_TAG = 'v2026.12.30.1';
+const BUILD_TAG = 'v2027.01.01.1';
 const GENRE_ICONS: Record<string, typeof Music2> = { Orchestra: AudioLines, Dangdut: Drum, Pop: Mic, Rock: Guitar, 'Pop Rock': Guitar, Metal: Zap, Jazz: Piano, Classical: Piano, EDM: Disc3, 'Hip-Hop': Headphones, Anime: Sparkles, Instrumental: Waves, Lainnya: ListMusic };
 const GENRE_PRESETS = ['Orchestra','Dangdut','Pop','Rock','Pop Rock','Metal','Jazz','Classical','EDM','Hip-Hop','Anime','Instrumental','Lainnya'];
 function GenreIcon({ genre, size = 13 }: { genre?: string | null; size?: number }) {
@@ -29,7 +29,7 @@ export function WaveBars({ label = 'Memuat' }: { label?: string }) {
 const initials = (s: string) => s.split(/\s+/).map((x) => x[0]).join('').slice(0, 2).toUpperCase();
 const hue = (s: string) => [...s].reduce((a, c) => a + c.charCodeAt(0) * 7, 0) % 360;
 
-function Cover({ track, size = 48 }: { track: Track; size?: number }) {
+const Cover = memo(function Cover({ track, size = 48 }: { track: Track; size?: number }) {
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const showArt = track.artwork_url && failedUrl !== track.artwork_url;
   return (
@@ -37,7 +37,7 @@ function Cover({ track, size = 48 }: { track: Track; size?: number }) {
       {showArt ? <img src={track.artwork_url!} alt="" loading="lazy" decoding="async" onError={() => setFailedUrl(track.artwork_url)} /> : <span>{initials(track.title)}</span>}
     </div>
   );
-}
+});
 const COVER_ICONS: Record<string, typeof Music2> = {
   music: Music2, guitar: Guitar, piano: Piano, drum: Drum, mic: Mic,
   headphones: Headphones, disc: Disc3, radio: Radio, heart: Heart, star: Star,
@@ -183,6 +183,16 @@ export default function App() {
   // so a superseded tap or a manual pause is never overridden.
   const wantPlayRef = useRef<string | null>(null);
   const playSeqRef = useRef(0);
+  // Mid-stream stall recovery (2027-01-01): the retry ladder in
+  // startPlayback only covers the initial play() promise. Once a track is
+  // playing, a network hiccup / R2 reset / expired presigned URL fired
+  // waiting/stalled/error and nothing ever recovered — buffering forever,
+  // music suddenly stopped. The watchdog below detects no-progress while
+  // play intent is active and reloads the stream at the same position
+  // with a fresh presigned URL.
+  const currentRef = useRef<Track | null>(null);
+  const lastProgressRef = useRef({ pos: 0, at: Date.now() });
+  const recoverRef = useRef({ attempts: 0, inFlight: false, lastAt: 0, resetPos: 0 });
 
   const nav = (p: string) => { history.pushState({}, '', p); setRoute(p); };
   useEffect(() => { const f = () => setRoute(location.pathname); addEventListener('popstate', f); return () => removeEventListener('popstate', f); }, []);
@@ -479,6 +489,8 @@ export default function App() {
     const el = audio.current; if (!el) return;
     const seq = ++playSeqRef.current;
     wantPlayRef.current = t.id; setBufferingId(t.id); setError('');
+    recoverRef.current = { attempts: 0, inFlight: false, lastAt: 0, resetPos: 0 };
+    lastProgressRef.current = { pos: 0, at: Date.now() };
     const isCurrent = () => playSeqRef.current === seq && wantPlayRef.current === t.id;
     // Primary source is the presigned S3 stream_url; the pub-*.r2.dev
     // audio_url is rate-limited by Cloudflare (intermittent 403 / reset
@@ -573,6 +585,68 @@ export default function App() {
       }, 16000);
     }, 9000);
   };
+
+  const recoverPlayback = async (reason: string) => {
+    const el = audio.current; const t = currentRef.current;
+    const rec = recoverRef.current;
+    if (!el || !t || wantPlayRef.current !== t.id || rec.inFlight) return;
+    if (rec.attempts >= 6) {
+      setPlaying(false); setBufferingId(null);
+      setError(`"${t.title}" berhenti di tengah dan gagal dipulihkan setelah beberapa percobaan (${reason}, ${BUILD_TAG}). Ketuk Play untuk coba lagi.`);
+      return;
+    }
+    rec.inFlight = true; rec.attempts += 1; rec.lastAt = Date.now();
+    const resumeAt = el.currentTime > 2 ? el.currentTime : lastProgressRef.current.pos;
+    setBufferingId(t.id);
+    let nextSrc: string | null = null;
+    try {
+      const lib = await api<{ tracks: Track[] }>('/api/library?refresh=1');
+      const fresh = lib.tracks?.find((x) => x.id === t.id || (t.key && x.key === t.key));
+      if (fresh?.stream_url && fresh.stream_url !== el.src) nextSrc = fresh.stream_url;
+      else if (fresh?.audio_url && fresh.audio_url !== el.src) nextSrc = fresh.audio_url;
+    } catch { /* fall through to same-src reload */ }
+    if (wantPlayRef.current !== t.id || currentRef.current?.id !== t.id) { rec.inFlight = false; return; }
+    if (nextSrc) el.src = nextSrc; else el.load();
+    const seekAndPlay = () => {
+      el.removeEventListener('loadedmetadata', seekAndPlay);
+      if (wantPlayRef.current !== t.id) return;
+      try { if (resumeAt > 2 && Number.isFinite(el.duration) && resumeAt < el.duration - 1) el.currentTime = resumeAt; } catch { /* seek best-effort */ }
+      el.play().catch(() => { /* watchdog will retry while intent holds */ });
+    };
+    el.addEventListener('loadedmetadata', seekAndPlay);
+    setTimeout(() => { rec.inFlight = false; }, 6000);
+    lastProgressRef.current = { pos: resumeAt, at: Date.now() };
+  };
+  useEffect(() => { currentRef.current = current; }, [current]);
+  useEffect(() => {
+    const iv = setInterval(() => {
+      const el = audio.current; const want = wantPlayRef.current;
+      if (!el || !want || el.ended || el.dataset.trackId !== want) return;
+      const now = Date.now();
+      if (!el.paused && el.currentTime > lastProgressRef.current.pos + 0.5) {
+        lastProgressRef.current = { pos: el.currentTime, at: now };
+        if (el.currentTime > recoverRef.current.resetPos + 20) {
+          recoverRef.current.attempts = 0;
+          recoverRef.current.resetPos = el.currentTime;
+        }
+        return;
+      }
+      // No progress: only act mid-track (initial load is startPlayback's
+      // ladder) and only after a real stall, never on a manual pause
+      // (wantPlay is null then) or while a recovery is in flight.
+      const stalledFor = now - lastProgressRef.current.at;
+      if (lastProgressRef.current.pos > 2 && stalledFor > 12000 && !recoverRef.current.inFlight) {
+        if (el.paused && el.readyState >= 3 && !el.error) {
+          el.play().catch(() => void recoverPlayback('paused-stall'));
+          lastProgressRef.current.at = now;
+        } else {
+          void recoverPlayback(el.error ? `error ${el.error.code}` : 'stall');
+        }
+      }
+    }, 3000);
+    return () => clearInterval(iv);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const playTrack = (t: Track, openRoom = false, force = false) => {
     if (t.broken || (t.size !== null && t.size !== undefined && t.size < 1024)) {
       // Truncated upload in R2 (e.g. a 4-byte ID3 header): no player fix
@@ -871,7 +945,7 @@ export default function App() {
           onTimeUpdate={(e) => { const s = Math.floor(e.currentTarget.currentTime); setPosition((p) => Math.floor(p) === s ? p : e.currentTarget.currentTime); }}
           onLoadedMetadata={(e) => { setDuration(Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : 0); e.currentTarget.volume = volume; }}
           onDurationChange={(e) => setDuration(Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : 0)}
-          onError={(e) => { const el = e.currentTarget; if (!current || !el.src || el.dataset.trackId !== current.id) return; if (wantPlayRef.current === current.id) { setBufferingId(current.id); return; } setPlaying(false); setBufferingId(null); setError(`${audioErrorMessage(el.error?.code)} (${BUILD_TAG})`); }}
+          onError={(e) => { const el = e.currentTarget; if (!current || !el.src || el.dataset.trackId !== current.id) return; if (wantPlayRef.current === current.id) { setBufferingId(current.id); if (el.currentTime > 2 || lastProgressRef.current.pos > 2) void recoverPlayback(`error ${el.error?.code ?? '?'}`); return; } setPlaying(false); setBufferingId(null); setError(`${audioErrorMessage(el.error?.code)} (${BUILD_TAG})`); }}
           onWaiting={() => { if (current && wantPlayRef.current === current.id) setBufferingId(current.id); }}
           onStalled={() => { if (current && wantPlayRef.current === current.id) setBufferingId(current.id); }}
           onCanPlay={() => { setError(''); }}
